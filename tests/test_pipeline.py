@@ -1,0 +1,128 @@
+from pathlib import Path
+import numpy as np
+import pandas as pd
+import pytest
+import yaml
+
+from src.stage0_data.attr_extractor import extract_attributes, extract_attributes_df
+from src.stage0_data.metrics import compute_pair_metrics, compute_recall_at_k, compute_rowwise_f1
+from src.stage0_data.noise_simulator import simulate_noise
+from src.stage0_data.split import make_folds
+from src.stage1_encoders.tfidf_encoder import encode_tfidf
+from src.stage2_retrieval.candidate_gen import generate_candidates, hamming_distance
+from src.stage2_retrieval.query_expansion import alpha_query_expansion
+from src.stage3_rerank.aa_hnm import sample_aa_hnm
+from src.stage3_rerank.feat_eng import FEAT_COLS, build_features_df, compare_numeric_attr
+from src.stage3_rerank.modality_dropout import apply_modality_dropout
+from src.stage4_graph.post_process import graph_post_process, tune_threshold
+from run_ablation import run_ablation
+
+
+def test_attr_extraction_and_unit_normalization():
+    a1 = extract_attributes("Kopiko 1kg WH-1000XM4 5G 128GB")
+    a2 = extract_attributes("Kopiko 1000gr WH1000XM4 5g 0.125TB")
+    assert a1["weight"] == 1000.0
+    assert a2["weight"] == 1000.0
+    assert a1["storage"] == 128.0
+    assert a2["storage"] == 128.0
+    assert "5g" in a1["tiers"]
+    assert "wh1000xm4" in a1["model_codes"]
+    assert compare_numeric_attr(1000.0, 995.0, tol=0.02) == 1
+    assert compare_numeric_attr(128.0, 256.0, tol=0.02) == -1
+    assert compare_numeric_attr(128.0, None) == 0
+
+
+def test_group_split_no_leakage():
+    rows = []
+    for g in range(15):
+        size = 2 + (g % 4) * 2
+        for k in range(size):
+            rows.append({"posting_id": f"p_{g}_{k}", "label_group": f"g_{g}", "title": "item"})
+    df = make_folds(pd.DataFrame(rows), n_splits=5, seed=42)
+    assert (df.groupby("label_group")["fold"].nunique() == 1).all()
+
+
+def test_metrics_and_noise():
+    true_groups = {"a": {"a", "b"}, "b": {"a", "b"}, "c": {"c"}}
+    pred_groups = {"a": {"a", "b"}, "b": {"a", "b"}, "c": {"c"}}
+    assert compute_rowwise_f1(true_groups, pred_groups) == pytest.approx(1.0)
+    assert compute_pair_metrics(true_groups, {"a": {"a"}, "b": {"b"}, "c": {"c"}})["pair_f1"] == 0.0
+    assert compute_recall_at_k(true_groups, {"a": {"b"}, "b": {"a"}, "c": set()}) == pytest.approx(1.0)
+
+    noisy = simulate_noise(pd.DataFrame({"title": ["iphone 15 pro 256gb"] * 20}), 0.5, 0.5, seed=7)
+    assert noisy["is_img_dropped"].sum() > 0
+    assert (noisy["is_txt_corrupted"] == 1).any()
+
+
+def test_arcface_if_torch_available():
+    torch = pytest.importorskip("torch")
+    from src.stage1_encoders.arcface_loss import SubCenterArcFace
+
+    head = SubCenterArcFace(in_dim=16, num_classes=4, k_sub=3)
+    x = torch.randn(6, 16, requires_grad=True)
+    y = torch.tensor([0, 1, 2, 3, 0, 1])
+    loss = head(x, y)
+    loss.backward()
+    assert loss.item() > 0 and x.grad is not None
+
+
+def test_retrieval_rerank_and_conflict_pruning():
+    # Two clusters bridged by a single noisy edge between conflicting 128GB and 256GB items
+    preds = {
+        ("a1", "a2"): 0.90,
+        ("a2", "a1"): 0.90,
+        ("a2", "b1"): 0.60,  # weak bridge between 128GB and 256GB
+        ("b1", "a2"): 0.60,
+        ("b1", "b2"): 0.92,
+        ("b2", "b1"): 0.92,
+    }
+    conflicts = {("a2", "b1"), ("a1", "b1")}
+    groups = graph_post_process(preds, conflicts, ["a1", "a2", "b1", "b2"], tau=0.55)
+    assert groups["a1"] == {"a1", "a2"}
+    assert groups["b1"] == {"b1", "b2"}
+
+    # Isolated fallback respects conflicts
+    preds_iso = {("a1", "a2"): 0.9, ("a2", "a1"): 0.9, ("c1", "a2"): 0.48, ("a2", "c1"): 0.48}
+    groups_iso = graph_post_process(preds_iso, {("a2", "c1")}, ["a1", "a2", "c1"], tau=0.55, tau_soft=0.45)
+    assert groups_iso["c1"] == {"c1"}
+
+
+def test_stage2_stage3_primitives():
+    rng = np.random.default_rng(0)
+    E_img = rng.normal(size=(8, 16)).astype(np.float32)
+    E_img /= np.linalg.norm(E_img, axis=1, keepdims=True)
+    E_txt = E_img.copy()
+    titles = ["iphone 15 128gb pro"] * 4 + ["iphone 15 256gb pro"] * 4
+    E_tfidf = encode_tfidf(titles, word_max_features=100, char_max_features=100)
+    phash = ["000000000000000f"] * 4 + ["fffffffffffffff0"] * 4
+    assert hamming_distance(phash[0], phash[4]) == 64
+
+    E_qe = alpha_query_expansion(E_img, k=2, alpha=3.0, tau_qe=0.5)
+    assert np.allclose(np.linalg.norm(E_qe, axis=1), 1.0, atol=1e-5)
+
+    cands = generate_candidates(E_qe, E_txt, E_tfidf, phash, K_img=3, K_txt=3, K_tfidf=3, max_hamming=4)
+    attrs = extract_attributes_df(pd.DataFrame({"title": titles})).to_dict(orient="records")
+    labels = [int((u < 4) == (v < 4)) for u, v in cands]
+    df_feat = build_features_df(cands, E_qe, E_txt, E_tfidf, phash, attrs, labels=labels)
+    assert set(FEAT_COLS).issubset(df_feat.columns)
+    assert (df_feat[df_feat["label"] == 0]["phi_storage"] == -1).all()
+
+    sampled = sample_aa_hnm(df_feat, neg_pos_ratio=2, seed=42)
+    assert "sample_weight" in sampled.columns
+    dropped = apply_modality_dropout(sampled, p_drop_img=0.5, p_drop_txt=0.5, seed=42)
+    assert (dropped["is_img_missing"].sum() + dropped["is_txt_missing"].sum()) > 0
+
+
+def test_ablation_synthetic_smoke():
+    with open(Path("configs/pipeline.yaml"), "r", encoding="utf-8") as f:
+        cfg = yaml.safe_load(f)
+    res = run_ablation(cfg, synthetic=True)
+    assert len(res) == 5
+    assert list(res["config"]) == [
+        "C0_baseline",
+        "C1_plus_qe_tfidf",
+        "C2_plus_rerank_attrs",
+        "C3_plus_aahnm_dropout",
+        "C4_full_pipeline",
+    ]
+    assert (res["rowwise_f1"] > 0.5).all()

@@ -1,0 +1,52 @@
+seed: 42
+n_folds: 5
+
+paths:
+  raw_csv: data/raw/train.csv
+  raw_images_dir: data/raw/train_images
+  folds_parquet: data/processed/folds.parquet
+  attributes_parquet: data/processed/attributes.parquet
+  artifacts_dir: data/artifacts
+
+stage0:
+  attr_tol: 0.02
+  noise_img_drop_rate: 0.15
+  noise_txt_corrupt_rate: 0.15
+
+stage1:
+  emb_dim: 512
+  k_sub: 3
+  arcface_s: 30.0
+  arcface_m: 0.4
+  image_backbone: convnext_small.fb_in22k_ft_in1k
+  text_backbone: intfloat/multilingual-e5-base
+  epochs: 8
+  batch_size: 32
+  lr: 1.0e-4
+  tfidf_max_features: 25000
+
+stage2:
+  qe_k: 3
+  qe_alpha: 3.0
+  qe_tau: 0.75
+  K_img: 30
+  K_txt: 30
+  K_tfidf: 20
+  phash_max_hamming: 4
+
+stage3:
+  aa_hnm_lambda: 0.5
+  neg_pos_ratio: 5
+  conflict_weight_beta: 1.5
+  p_drop_img: 0.15
+  p_drop_txt: 0.15
+  gbdt_backend: lightgbm
+  n_estimators: 1000
+  learning_rate: 0.05
+  num_leaves: 63
+
+stage4:
+  tau_min: 0.30
+  tau_max: 0.85
+  tau_steps: 23
+  tau_soft: 0.45
