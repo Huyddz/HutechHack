@@ -6,10 +6,16 @@ pyarrow
 pyyaml
 networkx
 pillow
+joblib
 torch
+torchvision
 timm
 transformers
 faiss-cpu
 lightgbm
 catboost
+imagehash
+fastapi
+uvicorn
+python-multipart
 pytest

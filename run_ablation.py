@@ -85,7 +85,7 @@ def _make_synthetic_dataset(seed: int = 42, n_products: int = 100, dim: int = 64
 
 
 def _load_real_data(raw_csv: Path, img_emb_path: Path, txt_emb_path: Path):
-    df = pd.read_csv(raw_csv)
+    df = pd.read_parquet(raw_csv) if raw_csv.suffix == ".parquet" else pd.read_csv(raw_csv)
     E_img = np.load(img_emb_path).astype(np.float32)
     E_txt = np.load(txt_emb_path).astype(np.float32)
     return df, E_img, E_txt
@@ -159,7 +159,8 @@ def run_ablation(cfg: dict, synthetic: bool = True, raw_csv: Path | None = None,
     else:
         df, E_img_raw, E_txt_raw = _load_real_data(raw_csv, img_emb, txt_emb)
 
-    df = make_folds(df, n_splits=cfg["n_folds"], seed=seed)
+    if "fold" not in df.columns:
+        df = make_folds(df, n_splits=cfg["n_folds"], seed=seed)
     attr_df = extract_attributes_df(df)
     attrs = attr_df.to_dict(orient="records")
     E_tfidf = encode_tfidf(df["title"], word_max_features=cfg["stage1"]["tfidf_max_features"])

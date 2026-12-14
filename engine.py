@@ -1,0 +1,220 @@
+import json
+import faiss
+import imagehash
+import joblib
+import lightgbm as lgb
+import numpy as np
+import pandas as pd
+import torch
+from PIL import Image
+from scipy.sparse import hstack, load_npz
+from torchvision import transforms
+from transformers import AutoTokenizer
+
+from models_def import ShopeeImageNet, ShopeeTextNet, parse_attributes_dict
+
+
+class ProductMatchEngine:
+    def __init__(self, art_dir: str = "models/productmatch_deploy"):
+        self.art_dir = art_dir
+        self.device = "cuda" if torch.cuda.is_available() else "cpu"
+
+        with open(f"{art_dir}/system_config.json", "r", encoding="utf-8") as f:
+            self.cfg = json.load(f)
+
+        self.gallery_df = pd.read_parquet(f"{art_dir}/gallery.parquet")
+        self.gallery_img_emb = np.load(f"{art_dir}/gallery_img_emb.npy")
+        self.gallery_txt_emb = np.load(f"{art_dir}/gallery_txt_emb.npy")
+        self.gallery_tfidf = load_npz(f"{art_dir}/gallery_tfidf.npz")
+        self.idx_img = faiss.read_index(f"{art_dir}/gallery_img.faiss")
+        self.idx_txt = faiss.read_index(f"{art_dir}/gallery_txt.faiss")
+
+        self.gallery_attrs = [
+            {
+                "storage": r.storage,
+                "weight": r.weight,
+                "volume": r.volume,
+                "pack": r.pack,
+                "tiers": set(r.tiers.split("|")) if isinstance(r.tiers, str) and r.tiers else set(),
+                "model_codes": set(r.model_codes.split("|")) if isinstance(r.model_codes, str) and r.model_codes else set(),
+            }
+            for r in self.gallery_df.itertuples()
+        ]
+        self.phash_map: dict[str, list[int]] = {}
+        for idx, ph in enumerate(self.gallery_df["image_phash"].values):
+            self.phash_map.setdefault(ph, []).append(idx)
+
+        self.img_tfms = transforms.Compose([
+            transforms.Resize((self.cfg["img_size"], self.cfg["img_size"])),
+            transforms.ToTensor(),
+            transforms.Normalize([0.485, 0.456, 0.406], [0.229, 0.224, 0.225]),
+        ])
+        self.img_model = ShopeeImageNet(self.cfg["img_model_name"], self.cfg["emb_dim"]).to(self.device)
+        self.img_model.load_state_dict(torch.load(f"{art_dir}/img_model_fold0.pt", map_location=self.device), strict=False)
+        self.img_model.eval()
+
+        self.tokenizer = AutoTokenizer.from_pretrained(self.cfg["txt_model_name"])
+        self.txt_model = ShopeeTextNet(self.cfg["txt_model_name"], self.cfg["emb_dim"]).to(self.device)
+        self.txt_model.load_state_dict(torch.load(f"{art_dir}/txt_model_fold0.pt", map_location=self.device), strict=False)
+        self.txt_model.eval()
+
+        self.tfidf_vecs = joblib.load(f"{art_dir}/tfidf_vectorizers.joblib")
+        self.reranker = lgb.Booster(model_file=f"{art_dir}/lgb_reranker_best.txt")
+
+    def _compare_num(self, a, b, tol: float = 0.02) -> int:
+        if a is None or pd.isna(a) or b is None or pd.isna(b):
+            return 0
+        return 1 if abs(float(a) - float(b)) / max(float(a), float(b), 1e-9) <= tol else -1
+
+    def _hamming_hex(self, h1: str, h2: str) -> int:
+        try:
+            return (int(h1, 16) ^ int(h2, 16)).bit_count()
+        except Exception:
+            return 64
+
+    def search(self, image: Image.Image | None = None, title: str = "", top_k: int = 40, tau: float | None = None):
+        if image is None and (not title or not title.strip()):
+            raise ValueError("Phải cung cấp ít nhất hình ảnh hoặc tiêu đề sản phẩm.")
+
+        tau = tau if tau is not None else self.cfg["best_tau"]
+        has_img = image is not None
+        has_txt = bool(title and title.strip())
+
+        q_img_emb, q_phash = None, None
+        if has_img:
+            rgb = image.convert("RGB")
+            q_phash = str(imagehash.phash(rgb))
+            tensor_img = self.img_tfms(rgb).unsqueeze(0).to(self.device)
+            q_img_emb = self.img_model.extract(tensor_img).cpu().numpy().astype(np.float32)
+
+        q_txt_emb, q_tfidf = None, None
+        if has_txt:
+            enc = self.tokenizer("query: " + title.strip(), truncation=True, max_length=64, return_tensors="pt").to(self.device)
+            q_txt_emb = self.txt_model.extract(enc["input_ids"], enc["attention_mask"]).cpu().numpy().astype(np.float32)
+            q_tfidf = hstack([
+                self.tfidf_vecs["word"].transform([title]),
+                self.tfidf_vecs["char"].transform([title]),
+            ]).tocsr()
+
+        q_attrs = parse_attributes_dict(title if has_txt else "")
+
+        k_eff = min(top_k, len(self.gallery_df))
+        cand_indices: set[int] = set()
+        img_stats = {"max": np.nan, "mean": np.nan, "std": 1.0}
+        txt_stats = {"max": np.nan, "mean": np.nan, "std": 1.0}
+
+        if has_img:
+            sims_i, idxs_i = self.idx_img.search(q_img_emb, k_eff)
+            cand_indices.update(i for i in idxs_i[0].tolist() if i >= 0)
+            cand_indices.update(self.phash_map.get(q_phash, []))
+            img_stats = {"max": float(sims_i[0, 0]), "mean": float(sims_i[0].mean()), "std": float(sims_i[0].std())}
+
+        if has_txt:
+            sims_t, idxs_t = self.idx_txt.search(q_txt_emb, k_eff)
+            cand_indices.update(i for i in idxs_t[0].tolist() if i >= 0)
+            txt_stats = {"max": float(sims_t[0, 0]), "mean": float(sims_t[0].mean()), "std": float(sims_t[0].std())}
+
+            tfidf_scores = (q_tfidf @ self.gallery_tfidf.T).toarray()[0]
+            top_tfidf = np.argpartition(-tfidf_scores, min(k_eff, len(tfidf_scores) - 1))[:k_eff]
+            cand_indices.update(top_tfidf.tolist())
+
+        cand_list = sorted(cand_indices)
+        if not cand_list:
+            return {"query_attributes": self._serialize_attrs(q_attrs), "matches": [], "rejected_hard_negatives": []}
+
+        rows = []
+        meta_info = []
+        for idx in cand_list:
+            g_row = self.gallery_df.iloc[idx]
+            g_attr = self.gallery_attrs[idx]
+
+            s_img = float(np.dot(q_img_emb[0], self.gallery_img_emb[idx])) if has_img else np.nan
+            s_txt = float(np.dot(q_txt_emb[0], self.gallery_txt_emb[idx])) if has_txt else np.nan
+            s_tfidf = float(q_tfidf.multiply(self.gallery_tfidf[idx]).sum()) if has_txt else np.nan
+            h_dist = self._hamming_hex(q_phash, g_row["image_phash"]) if has_img else np.nan
+
+            p_stor = self._compare_num(q_attrs["storage"], g_attr["storage"])
+            p_weig = self._compare_num(q_attrs["weight"], g_attr["weight"])
+            p_vol = self._compare_num(q_attrs["volume"], g_attr["volume"])
+            p_pack = self._compare_num(q_attrs["pack"], g_attr["pack"])
+
+            tu, tv = q_attrs["tiers"], g_attr["tiers"]
+            tier_conflict = int(bool(tu) and bool(tv) and tu != tv)
+
+            cu, cv = q_attrs["model_codes"], g_attr["model_codes"]
+            code_jacc = len(cu & cv) / len(cu | cv) if (cu or cv) else 0.0
+            code_conflict = int(bool(cu) and bool(cv) and len(cu & cv) == 0)
+
+            tri = [p_stor, p_weig, p_vol, p_pack]
+            num_match = sum(x == 1 for x in tri) + int(code_jacc > 0)
+            num_conflict = sum(x == -1 for x in tri) + tier_conflict + code_conflict
+
+            rows.append({
+                "s_img": s_img,
+                "s_txt": s_txt,
+                "s_tfidf": s_tfidf,
+                "phash_dist": h_dist,
+                "s_prod": (s_img * s_txt) if (has_img and has_txt) else np.nan,
+                "s_diff": abs(s_img - s_txt) if (has_img and has_txt) else np.nan,
+                "img_gap": (img_stats["max"] - s_img) if has_img else np.nan,
+                "img_z": ((s_img - img_stats["mean"]) / (img_stats["std"] + 1e-6)) if has_img else np.nan,
+                "txt_gap": (txt_stats["max"] - s_txt) if has_txt else np.nan,
+                "txt_z": ((s_txt - txt_stats["mean"]) / (txt_stats["std"] + 1e-6)) if has_txt else np.nan,
+                "phi_storage": p_stor,
+                "phi_weight": p_weig,
+                "phi_volume": p_vol,
+                "phi_pack": p_pack,
+                "code_jacc": code_jacc,
+                "tier_conflict": tier_conflict,
+                "code_conflict": code_conflict,
+                "num_match": num_match,
+                "num_conflict": num_conflict,
+                "is_img_missing": int(not has_img),
+                "is_txt_missing": int(not has_txt),
+            })
+            meta_info.append((idx, g_row, s_img, s_txt, s_tfidf, num_match, num_conflict))
+
+        feat_df = pd.DataFrame(rows)[self.cfg["feature_cols"]]
+        probs = self.reranker.predict(feat_df)
+
+        matches, rejected = [], []
+        for prob, (_, g_row, s_img, s_txt, s_tfidf, n_match, n_conf) in zip(probs, meta_info):
+            item = {
+                "posting_id": str(g_row["posting_id"]),
+                "title": str(g_row["title"]),
+                "image": str(g_row["image"]),
+                "label_group": int(g_row["label_group"]),
+                "match_prob": round(float(prob), 4),
+                "s_img": round(s_img, 4) if has_img else None,
+                "s_txt": round(s_txt, 4) if has_txt else None,
+                "s_tfidf": round(s_tfidf, 4) if has_txt else None,
+                "num_match": int(n_match),
+                "num_conflict": int(n_conf),
+            }
+            if prob >= tau and n_conf == 0:
+                item["decision"] = "MATCH"
+                matches.append(item)
+            elif prob >= 0.35:
+                item["decision"] = "REJECTED_CONFLICT" if n_conf > 0 else "REJECTED_LOW_SCORE"
+                rejected.append(item)
+
+        matches.sort(key=lambda x: x["match_prob"], reverse=True)
+        rejected.sort(key=lambda x: x["match_prob"], reverse=True)
+
+        return {
+            "tau_used": round(float(tau), 3),
+            "modalities": {"has_image": has_img, "has_text": has_txt},
+            "query_attributes": self._serialize_attrs(q_attrs),
+            "matches": matches[:20],
+            "rejected_hard_negatives": rejected[:10],
+        }
+
+    def _serialize_attrs(self, attrs: dict) -> dict:
+        return {
+            "storage_gb": attrs["storage"],
+            "weight_g": attrs["weight"],
+            "volume_ml": attrs["volume"],
+            "pack_count": attrs["pack"],
+            "tiers": sorted(attrs["tiers"]),
+            "model_codes": sorted(attrs["model_codes"]),
+        }

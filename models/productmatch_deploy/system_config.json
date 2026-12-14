@@ -1,0 +1,31 @@
+{
+  "img_model_name": "convnext_small.fb_in22k_ft_in1k",
+  "txt_model_name": "intfloat/multilingual-e5-base",
+  "img_size": 256,
+  "emb_dim": 512,
+  "feature_cols": [
+    "s_img",
+    "s_txt",
+    "s_tfidf",
+    "phash_dist",
+    "s_prod",
+    "s_diff",
+    "img_gap",
+    "img_z",
+    "txt_gap",
+    "txt_z",
+    "phi_storage",
+    "phi_weight",
+    "phi_volume",
+    "phi_pack",
+    "code_jacc",
+    "tier_conflict",
+    "code_conflict",
+    "num_match",
+    "num_conflict",
+    "is_img_missing",
+    "is_txt_missing"
+  ],
+  "best_tau": 0.74,
+  "val_f1_clean": 0.8837
+}
