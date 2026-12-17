@@ -1,4 +1,5 @@
 import re
+import unicodedata
 from pathlib import Path
 import pandas as pd
 
@@ -29,8 +30,14 @@ _ATTR_PATTERNS = {
 }
 
 
+def _strip_accents(text: str) -> str:
+    nfd = unicodedata.normalize("NFD", text)
+    stripped = "".join(c for c in nfd if unicodedata.category(c) != "Mn")
+    return unicodedata.normalize("NFC", stripped).replace("đ", "d").replace("Đ", "D")
+
+
 def normalize_title(text: str) -> str:
-    text = str(text).lower().strip()
+    text = _strip_accents(str(text)).lower().strip()
     # shortcut: keep standalone 4g/5g intact as network tier instead of splitting as grams
     def _split_match(m: re.Match) -> str:
         if m.group(0) in ("4g", "5g"):

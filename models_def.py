@@ -1,4 +1,5 @@
 import re
+import unicodedata
 import timm
 import torch
 import torch.nn as nn
@@ -54,13 +55,19 @@ TIERS = {"pro", "max", "plus", "ultra", "mini", "lite", "air", "se", "5g", "4g"}
 UNIT_TOKENS = {u for d in UNIT_MAP.values() for u in d} | {"cm", "mm", "inch"}
 
 
+def _strip_accents(text: str) -> str:
+    nfd = unicodedata.normalize("NFD", text)
+    stripped = "".join(c for c in nfd if unicodedata.category(c) != "Mn")
+    return unicodedata.normalize("NFC", stripped).replace("đ", "d").replace("Đ", "D")
+
+
 def parse_attributes_dict(title: str) -> dict:
     if not title or not str(title).strip():
         return {"storage": None, "weight": None, "volume": None, "pack": None, "tiers": set(), "model_codes": set()}
     clean = re.sub(
         r"(\d+(?:\.\d+)?)(gb|tb|mb|kg|gr|gram|g|ml|l|pcs|pc|pack|isi|box|cm|mm)\b",
-        r"\1 \2",
-        str(title).lower(),
+        lambda m: m.group(0) if m.group(0) in ("4g", "5g") else f"{m.group(1)} {m.group(2)}",
+        _strip_accents(str(title)).lower(),
     )
     res = {"storage": None, "weight": None, "volume": None, "pack": None}
     for k, umap in UNIT_MAP.items():

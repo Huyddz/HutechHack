@@ -164,7 +164,7 @@ def run_ablation(cfg: dict, synthetic: bool = True, raw_csv: Path | None = None,
     attr_df = extract_attributes_df(df)
     attrs = attr_df.to_dict(orient="records")
     E_tfidf = encode_tfidf(df["title"], word_max_features=cfg["stage1"]["tfidf_max_features"])
-    phash = df["image_phash"].fillna("").astype(str).tolist()
+    phash = df["image_phash"].fillna("").astype(str).tolist() if "image_phash" in df.columns else [""] * len(df)
     folds = df["fold"].to_numpy()
     pids = df["posting_id"].tolist()
     labels_grp = df["label_group"].tolist()

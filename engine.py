@@ -29,20 +29,33 @@ class ProductMatchEngine:
         self.idx_img = faiss.read_index(f"{art_dir}/gallery_img.faiss")
         self.idx_txt = faiss.read_index(f"{art_dir}/gallery_txt.faiss")
 
-        self.gallery_attrs = [
-            {
-                "storage": r.storage,
-                "weight": r.weight,
-                "volume": r.volume,
-                "pack": r.pack,
-                "tiers": set(r.tiers.split("|")) if isinstance(r.tiers, str) and r.tiers else set(),
-                "model_codes": set(r.model_codes.split("|")) if isinstance(r.model_codes, str) and r.model_codes else set(),
-            }
-            for r in self.gallery_df.itertuples()
-        ]
+        has_attr_cols = all(
+            c in self.gallery_df.columns
+            for c in ("storage", "weight", "volume", "pack", "tiers", "model_codes")
+        )
+        if has_attr_cols:
+            self.gallery_attrs = [
+                {
+                    "storage": r.storage,
+                    "weight": r.weight,
+                    "volume": r.volume,
+                    "pack": r.pack,
+                    "tiers": set(r.tiers.split("|")) if isinstance(r.tiers, str) and r.tiers else (set(r.tiers) if isinstance(r.tiers, (list, set, tuple)) else set()),
+                    "model_codes": set(r.model_codes.split("|")) if isinstance(r.model_codes, str) and r.model_codes else (set(r.model_codes) if isinstance(r.model_codes, (list, set, tuple)) else set()),
+                }
+                for r in self.gallery_df.itertuples()
+            ]
+        else:
+            self.gallery_attrs = [
+                parse_attributes_dict(t)
+                for t in self.gallery_df["title"].fillna("").astype(str).tolist()
+            ]
+
         self.phash_map: dict[str, list[int]] = {}
-        for idx, ph in enumerate(self.gallery_df["image_phash"].values):
-            self.phash_map.setdefault(ph, []).append(idx)
+        if "image_phash" in self.gallery_df.columns:
+            for idx, ph in enumerate(self.gallery_df["image_phash"].fillna("").astype(str).values):
+                if ph:
+                    self.phash_map.setdefault(ph, []).append(idx)
 
         self.img_tfms = transforms.Compose([
             transforms.Resize((self.cfg["img_size"], self.cfg["img_size"])),
@@ -98,6 +111,15 @@ class ProductMatchEngine:
 
         q_attrs = parse_attributes_dict(title if has_txt else "")
 
+        if len(self.gallery_df) == 0:
+            return {
+                "tau_used": round(float(tau), 3),
+                "modalities": {"has_image": has_img, "has_text": has_txt},
+                "query_attributes": self._serialize_attrs(q_attrs),
+                "matches": [],
+                "rejected_hard_negatives": [],
+            }
+
         k_eff = min(top_k, len(self.gallery_df))
         cand_indices: set[int] = set()
         img_stats = {"max": np.nan, "mean": np.nan, "std": 1.0}
@@ -131,7 +153,8 @@ class ProductMatchEngine:
             s_img = float(np.dot(q_img_emb[0], self.gallery_img_emb[idx])) if has_img else np.nan
             s_txt = float(np.dot(q_txt_emb[0], self.gallery_txt_emb[idx])) if has_txt else np.nan
             s_tfidf = float(q_tfidf.multiply(self.gallery_tfidf[idx]).sum()) if has_txt else np.nan
-            h_dist = self._hamming_hex(q_phash, g_row["image_phash"]) if has_img else np.nan
+            g_phash = str(g_row["image_phash"]) if "image_phash" in g_row and pd.notna(g_row["image_phash"]) else ""
+            h_dist = self._hamming_hex(q_phash, g_phash) if (has_img and g_phash) else np.nan
 
             p_stor = self._compare_num(q_attrs["storage"], g_attr["storage"])
             p_weig = self._compare_num(q_attrs["weight"], g_attr["weight"])
@@ -179,11 +202,13 @@ class ProductMatchEngine:
 
         matches, rejected = [], []
         for prob, (_, g_row, s_img, s_txt, s_tfidf, n_match, n_conf) in zip(probs, meta_info):
+            raw_grp = g_row["label_group"] if "label_group" in g_row else None
+            grp_val = None if (raw_grp is None or pd.isna(raw_grp)) else (int(raw_grp) if isinstance(raw_grp, (int, np.integer, float)) else str(raw_grp))
             item = {
                 "posting_id": str(g_row["posting_id"]),
-                "title": str(g_row["title"]),
-                "image": str(g_row["image"]),
-                "label_group": int(g_row["label_group"]),
+                "title": str(g_row["title"]) if pd.notna(g_row["title"]) else "",
+                "image": str(g_row["image"]) if ("image" in g_row and pd.notna(g_row["image"])) else "",
+                "label_group": grp_val,
                 "match_prob": round(float(prob), 4),
                 "s_img": round(s_img, 4) if has_img else None,
                 "s_txt": round(s_txt, 4) if has_txt else None,

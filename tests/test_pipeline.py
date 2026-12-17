@@ -126,3 +126,103 @@ def test_ablation_synthetic_smoke():
         "C4_full_pipeline",
     ]
     assert (res["rowwise_f1"] > 0.5).all()
+
+
+def test_unseen_csv_dataset_build_and_search(tmp_path):
+    deploy_dir = Path("models/productmatch_deploy")
+    if not (deploy_dir / "img_model_fold0.pt").exists():
+        pytest.skip("Pretrained deploy artifacts not present")
+
+    from PIL import Image
+    from build_index import build_gallery_index
+    from engine import ProductMatchEngine
+    from models_def import parse_attributes_dict
+
+    attrs = parse_attributes_dict("Samsung Galaxy A54 5G 128GB")
+    assert attrs["storage"] == 128.0 and "5g" in attrs["tiers"] and "a54" in attrs["model_codes"]
+    assert parse_attributes_dict("")["storage"] is None
+
+    art_dir = tmp_path / "art"
+    art_dir.mkdir()
+    for fname in (
+        "system_config.json",
+        "lgb_reranker_best.txt",
+        "tfidf_vectorizers.joblib",
+        "img_model_fold0.pt",
+        "txt_model_fold0.pt",
+    ):
+        (art_dir / fname).symlink_to((deploy_dir / fname).resolve())
+
+    img_dir = tmp_path / "imgs"
+    img_dir.mkdir()
+    Image.new("RGB", (64, 64), color=(10, 120, 200)).save(img_dir / "ok.jpg")
+    (img_dir / "corrupt.jpg").write_bytes(b"not-an-image")
+
+    csv_path = tmp_path / "new_dataset.csv"
+    pd.DataFrame([
+        {"posting_id": "new_1", "title": "Apple iPhone 15 128GB Pro", "image": "ok.jpg"},
+        {"posting_id": "new_2", "title": "Apple iPhone 15 256GB Pro", "image": "missing.jpg"},
+        {"posting_id": "new_3", "title": "", "image": "corrupt.jpg"},
+    ]).to_csv(csv_path, index=False)
+
+    build_gallery_index(art_dir=str(art_dir), data_path=str(csv_path), img_dir=str(img_dir), fold=None)
+    eng = ProductMatchEngine(art_dir=str(art_dir))
+    res = eng.search(image=None, title="Apple iPhone 15 128GB Pro", top_k=5, tau=0.1)
+    assert res["modalities"] == {"has_image": False, "has_text": True}
+    assert any(m["posting_id"] == "new_1" for m in res["matches"])
+    assert all(m["label_group"] is None for m in res["matches"])
+
+
+def test_app_trust_boundary_and_corrupt_upload():
+    deploy_dir = Path("models/productmatch_deploy")
+    if not (deploy_dir / "gallery.parquet").exists():
+        pytest.skip("Built gallery index not present")
+
+    import asyncio
+    import io
+    from fastapi import HTTPException, UploadFile
+    import app as web_app
+
+    assert web_app._safe_image_path("../../etc/passwd") is None
+    sample = web_app.get_random_sample()
+    assert "posting_id" in sample
+
+    bad_file = UploadFile(filename="bad.jpg", file=io.BytesIO(b"corrupt-bytes"))
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(web_app.search_product(title="", sample_image_name="", file=bad_file))
+    assert exc.value.status_code == 400
+
+
+def test_vietnamese_accent_robustness_and_batch_predict(tmp_path):
+    from models_def import parse_attributes_dict
+
+    a_vn = parse_attributes_dict("Đế sạc nhanh Anker 20W 10000mAh Chính Hãng")
+    a_no = parse_attributes_dict("De sac nhanh Anker 20W 10000mAh Chinh Hang")
+    assert a_vn == a_no
+    a_stage0 = extract_attributes("Cáp sạc hộp 2 cái 1kg 128GB")
+    a_stage0_no = extract_attributes("Cap sac hop 2 cai 1kg 128GB")
+    assert a_stage0["weight"] == a_stage0_no["weight"] == 1000.0
+    assert a_stage0["storage"] == 128.0
+
+    deploy_dir = Path("models/productmatch_deploy")
+    if not (deploy_dir / "img_model_fold0.pt").exists():
+        pytest.skip("Pretrained deploy artifacts not present")
+
+    from PIL import Image
+    from predict import predict_dataset
+
+    img_dir = tmp_path / "imgs"
+    img_dir.mkdir()
+    Image.new("RGB", (64, 64), color=(50, 90, 140)).save(img_dir / "a.jpg")
+    csv_path = tmp_path / "batch.csv"
+    out_csv = tmp_path / "sub.csv"
+    pd.DataFrame([
+        {"posting_id": "b1", "title": "Apple iPhone 15 128GB Pro chính hãng", "image": "a.jpg"},
+        {"posting_id": "b2", "title": "Apple iPhone 15 128GB Pro chinh hang", "image": "a.jpg"},
+        {"posting_id": "b3", "title": "Apple iPhone 15 256GB Pro chinh hang", "image": "missing.jpg"},
+    ]).to_csv(csv_path, index=False)
+
+    out_df = predict_dataset(str(csv_path), str(img_dir), str(deploy_dir), str(out_csv), top_k=3, tau=0.3)
+    assert list(out_df.columns) == ["posting_id", "matches"]
+    m_b1 = set(out_df.loc[out_df["posting_id"] == "b1", "matches"].iloc[0].split())
+    assert "b1" in m_b1 and "b2" in m_b1 and "b3" not in m_b1

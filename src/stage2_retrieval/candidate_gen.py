@@ -81,14 +81,20 @@ def _candidates_single_block(
     K_tfidf: int,
     max_hamming: int,
 ) -> list[tuple[int, int]]:
-    _, idx_i = faiss_top_k(E_img, K_img + 1)
-    _, idx_t = faiss_top_k(E_txt, K_txt + 1)
-    _, idx_f = sparse_cosine_top_k(E_tfidf, K_tfidf + 1)
-    phash_buckets = build_phash_lookup(phash_list, max_hamming=max_hamming)
+    _, idx_i = faiss_top_k(E_img, K_img + 1) if K_img > 0 else (None, None)
+    _, idx_t = faiss_top_k(E_txt, K_txt + 1) if K_txt > 0 else (None, None)
+    _, idx_f = sparse_cosine_top_k(E_tfidf, K_tfidf + 1) if K_tfidf > 0 else (None, None)
+    phash_buckets = build_phash_lookup(phash_list, max_hamming=max_hamming) if max_hamming >= 0 else [set() for _ in range(len(E_img))]
 
     pairs: list[tuple[int, int]] = []
     for u in range(len(E_img)):
-        nbrs = set(idx_i[u].tolist()) | set(idx_t[u].tolist()) | set(idx_f[u].tolist()) | phash_buckets[u]
+        nbrs = set(phash_buckets[u])
+        if idx_i is not None:
+            nbrs.update(idx_i[u].tolist())
+        if idx_t is not None:
+            nbrs.update(idx_t[u].tolist())
+        if idx_f is not None:
+            nbrs.update(idx_f[u].tolist())
         nbrs.discard(u)
         for v in sorted(nbrs):
             pairs.append((u, v))
