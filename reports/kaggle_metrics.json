@@ -1,0 +1,114 @@
+{
+  "shopee_deploy_val": {
+    "val_f1_clean": 0.8837,
+    "best_tau": 0.74,
+    "img_model": "convnext_small.fb_in22k_ft_in1k",
+    "txt_model": "intfloat/multilingual-e5-base",
+    "emb_dim": 512
+  },
+  "abo_test_benchmark": {
+    "C0_siglip2_avg_cosine": {
+      "precision": 0.7463,
+      "recall": 0.9593,
+      "f1": 0.8395,
+      "roc_auc": 0.9138,
+      "pr_auc": 0.8886,
+      "best_tau": 0.74
+    },
+    "C1_lgbm_attrs_standard": {
+      "precision": 0.9977,
+      "recall": 1.0,
+      "f1": 0.9988,
+      "roc_auc": 1.0,
+      "pr_auc": 1.0,
+      "best_tau": 0.3
+    },
+    "C2_lgbm_aahnm_dropout_ihm": {
+      "precision": 0.9987,
+      "recall": 0.9992,
+      "f1": 0.999,
+      "roc_auc": 1.0,
+      "pr_auc": 1.0,
+      "best_tau": 0.52
+    }
+  },
+  "abo_robustness_dropout": {
+    "clean__C1_standard": {
+      "f1": 0.9988,
+      "roc_auc": 1.0
+    },
+    "clean__C2_aahnm_dropout": {
+      "f1": 0.999,
+      "roc_auc": 1.0
+    },
+    "no_img__C1_standard": {
+      "f1": 0.0,
+      "roc_auc": 0.9996
+    },
+    "no_img__C2_aahnm_dropout": {
+      "f1": 0.9974,
+      "roc_auc": 0.9997
+    },
+    "no_txt__C1_standard": {
+      "f1": 0.0,
+      "roc_auc": 0.5
+    },
+    "no_txt__C2_aahnm_dropout": {
+      "f1": 0.6877,
+      "roc_auc": 0.8154
+    }
+  },
+  "abo_hardness_accuracy_C2": {
+    "random": {
+      "count": 1957,
+      "acc": 1.0
+    },
+    "same_listing": {
+      "count": 3906,
+      "acc": 0.9992
+    },
+    "same_type": {
+      "count": 631,
+      "acc": 1.0
+    },
+    "same_type_same_brand": {
+      "count": 1318,
+      "acc": 0.9962
+    }
+  },
+  "promapen_test_conflict_rate": {
+    "close_nonmatch": 0.4574,
+    "match": 0.1881,
+    "medium_nonmatch": 0.4914
+  },
+  "processed_inventory": {
+    "abo_test_pairs.parquet": {
+      "rows": 7812,
+      "cols": 22
+    },
+    "abo_train_pairs.parquet": {
+      "rows": 32188,
+      "cols": 22
+    },
+    "combined_text_train.parquet": {
+      "rows": 62499,
+      "cols": 15
+    },
+    "ecommerce_images_manifest.parquet": {
+      "rows": 18175,
+      "cols": 3
+    },
+    "pricerunner_folds.parquet": {
+      "rows": 35311,
+      "cols": 15
+    },
+    "promapen_test_pairs.parquet": {
+      "rows": 311,
+      "cols": 24
+    },
+    "promapen_train_pairs.parquet": {
+      "rows": 1244,
+      "cols": 24
+    }
+  }
+}

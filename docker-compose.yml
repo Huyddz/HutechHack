@@ -1,0 +1,23 @@
+services:
+  productmatch:
+    build: .
+    container_name: productmatch-local
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8000:8000"
+    environment:
+      PRODUCTMATCH_ART_DIR: models/productmatch_deploy
+      PRODUCTMATCH_IMG_DIR: data/raw/multimodal-product-matching-challenge/train_images
+      PRODUCTMATCH_DB_PATH: data/processed/productmatch.db
+      PRODUCTMATCH_EXTRA_PARQUET: data/processed/pricerunner_folds.parquet
+      PRODUCTMATCH_API_KEY: "${PRODUCTMATCH_API_KEY:-}"
+      PRODUCTMATCH_CORS_ORIGINS: "${PRODUCTMATCH_CORS_ORIGINS:-http://127.0.0.1:8000,http://localhost:8000,null}"
+    volumes:
+      - ./models:/app/models:ro
+      - ./data:/app/data
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 45s

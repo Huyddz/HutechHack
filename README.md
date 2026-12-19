@@ -1,2 +1,73 @@
-# HutechHack
+# ProductMatch
 
+Hệ thống **Đối sánh Sản phẩm Đa phương thức Có Nhận thức Thuộc tính** (*Attribute-Aware Multimodal Entity Resolution*), kết hợp biểu diễn sâu (ConvNeXt + multilingual-e5), truy xuất đa kênh (FAISS + TF-IDF + pHash), xếp hạng lại bằng LightGBM có ràng buộc thuộc tính 3 trạng thái và hậu xử lý đồ thị chống sáp nhập nhầm.
+
+## Khởi chạy nhanh (1 bước)
+
+Không cần thao tác CLI phức tạp, chỉ cần chạy:
+
+```bash
+./start.sh
+```
+
+Script tự động chọn môi trường `productmatch`, khởi động máy chủ FastAPI tại `http://127.0.0.1:8000` và mở trình duyệt.
+
+Nếu dùng Docker:
+
+```bash
+docker build -t productmatch .
+docker run --rm -p 8000:8000 productmatch
+```
+
+## Chức năng trên giao diện Web
+
+1. **Đối sánh sản phẩm:** Kéo thả ảnh và/hoặc nhập tiêu đề (hoặc chọn mẫu ngẫu nhiên từ Gallery). Hỗ trợ công tắc giả lập thiếu ảnh/thiếu text, thanh trượt chỉnh ngưỡng $\tau$ trực tiếp, hiển thị thuộc tính trích xuất chuẩn hóa (`GB`, `g`, `ml`, `pack`, `tiers`, `model_codes`), danh sách **Trùng khớp** và **Ứng viên bị loại** do mâu thuẫn thuộc tính.
+2. **Xử lý hàng loạt:** Tải lên tệp `.csv` hoặc `.parquet` ngay trên trình duyệt để chạy toàn bộ pipeline 5 tầng và tự động tải về `submission.csv` (`posting_id,matches`).
+3. **Hệ thống & Dữ liệu:** Theo dõi trạng thái Gallery Index, cấu hình mô hình đang nạp (`val_f1_clean = 0.8837`, `best_tau = 0.74`), thiết bị suy luận và danh sách bộ dữ liệu sẵn sàng.
+
+## Kiến trúc 5 tầng
+
+```text
+├── configs/pipeline.yaml        # Cấu hình siêu tham số & đường dẫn
+├── data/
+│   ├── raw/                     # Dữ liệu gốc (Shopee, dataset_huy: PriceRunner & ProMaPen)
+│   ├── processed/               # Parquet chuẩn hóa phục vụ huấn luyện tăng cường
+│   └── artifacts/               # Artifacts trung gian (.npy, .faiss, .parquet)
+├── models/productmatch_deploy/  # Trọng số fold0, LightGBM, TF-IDF & Gallery Index
+├── src/
+│   ├── stage0_data/             # StratifiedGroupKFold, chuẩn hóa thuộc tính, noise, metrics
+│   ├── stage1_encoders/         # Sub-center ArcFace, ConvNeXt, E5, Word+Char TF-IDF
+│   ├── stage2_retrieval/        # α-Query Expansion, FAISS + pHash multi-channel union
+│   ├── stage3_rerank/           # Tri-state attrs, neighborhood feats, AA-HNM, dropout, GBDT
+│   └── stage4_graph/            # Reciprocal averaging & Conflict-Aware edge pruning
+├── models_def.py                # Kiến trúc ShopeeImageNet/ShopeeTextNet & parser thuộc tính
+├── build_index.py               # Đồng bộ Gallery FAISS về không gian vector fold0
+├── prepare_datasets.py          # Chuẩn hóa PriceRunner + ProMaPen + Shopee
+├── predict.py                   # Suy luận hàng loạt -> submission.csv
+├── engine.py                    # Lõi suy luận end-to-end
+├── app.py & index.html          # FastAPI backend & Web UI
+├── start.sh                     # Khởi chạy 1 bước
+├── Dockerfile                   # Đóng gói container
+└── run_ablation.py              # Thực nghiệm đối chứng 5 cấu hình
+```
+
+## Dữ liệu đã chuẩn hóa sẵn (`data/processed/`)
+
+| Tệp | Quy mô | Mục đích |
+|---|---|---|
+| `pricerunner_folds.parquet` | 35.311 dòng (13.233 nhóm) | Tăng cường văn bản giàu mã SKU/điện máy |
+| `combined_text_train.parquet` | 62.499 dòng (22.044 nhóm) | Gộp Shopee + PriceRunner (5 fold không rò rỉ) |
+| `promapen_train_pairs.parquet` | 1.244 cặp | Cặp âm khó (`close_nonmatch`) cho reranker |
+| `promapen_test_pairs.parquet` | 311 cặp (309 đủ 2 ảnh cục bộ) | Đánh giá ngoài miền (out-of-domain) |
+
+## Lệnh nâng cao (khi cần)
+
+```bash
+conda activate productmatch
+pytest -v                                  # Chạy bộ kiểm thử (10 tests)
+python prepare_datasets.py                 # Tái tạo dữ liệu chuẩn hóa
+python build_index.py --fold -1            # Dựng lại Gallery Index trên dữ liệu mới
+python run_ablation.py --synthetic         # Chạy thực nghiệm đối chứng nhanh
+```
+
+Có thể đổi thư mục model hoặc ảnh khi chạy web bằng biến môi trường `PRODUCTMATCH_ART_DIR` và `PRODUCTMATCH_IMG_DIR`.
