@@ -39,7 +39,7 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=CORS_ORIGINS,
     allow_methods=["GET", "POST"],
-    allow_headers=["Content-Type", "X-API-Key"],
+    allow_headers=["Content-Type", "X-API-Key", "ngrok-skip-browser-warning"],
 )
 
 _rate_buckets: dict[str, deque[float]] = defaultdict(deque)

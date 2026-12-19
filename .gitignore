@@ -2,6 +2,13 @@ __pycache__/
 *.py[cod]
 .pytest_cache/
 .netlify
+.DS_Store
+.env
+*.zip
+models/**/*.pt
+models/**/*.npy
+models/**/*.faiss
+models/**/*.npz
 data/raw/*
 !data/raw/.gitkeep
 data/processed/*

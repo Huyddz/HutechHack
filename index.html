@@ -677,12 +677,18 @@
 
   <script>
     // Support hosted Netlify frontend (?api=https://...), file:// preview, and local http:// serving
+    const DEFAULT_REMOTE_API = 'https://blinks-radar-grandma.ngrok-free.dev';
     const _apiParam = new URLSearchParams(window.location.search).get('api');
     if (_apiParam) {
       localStorage.setItem('pm_api_base', _apiParam.replace(/\/+$/, ''));
     }
     const _savedApi = localStorage.getItem('pm_api_base') || '';
-    const API_BASE = _savedApi || (window.location.protocol === 'file:' ? 'http://127.0.0.1:8000' : '');
+    const _isLocalHost = ['127.0.0.1', 'localhost'].includes(window.location.hostname);
+    const API_BASE = _savedApi || (
+      window.location.protocol === 'file:'
+        ? 'http://127.0.0.1:8000'
+        : (_isLocalHost ? '' : DEFAULT_REMOTE_API)
+    );
     let defaultTau = 0.74;
     let toastTimer = null;
 
@@ -691,8 +697,10 @@
     }
 
     function authHeaders() {
+      const h = { 'ngrok-skip-browser-warning': '1' };
       const k = sessionStorage.getItem('pm_api_key') || '';
-      return k ? { 'X-API-Key': k } : {};
+      if (k) h['X-API-Key'] = k;
+      return h;
     }
 
     function saveApiKey() {
@@ -854,7 +862,7 @@
 
     async function loadSystemStatus(manualRetry = false) {
       try {
-        const res = await fetch(apiUrl('/api/status'));
+        const res = await fetch(apiUrl('/api/status'), { headers: authHeaders() });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const s = await res.json();
         defaultTau = s.best_tau ?? 0.74;
@@ -928,7 +936,7 @@
       const btn = document.getElementById('btnRandom');
       btn.disabled = true;
       try {
-        const res = await fetch(apiUrl('/api/random-sample'));
+        const res = await fetch(apiUrl('/api/random-sample'), { headers: authHeaders() });
         if (!res.ok) throw new Error('Không lấy được mẫu ngẫu nhiên.');
         const data = await res.json();
         document.getElementById('titleInput').value = data.title;
