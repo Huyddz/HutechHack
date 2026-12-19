@@ -933,6 +933,25 @@
       }
     }
 
+    async function compressImageFile(file, maxEdge = 512, quality = 0.85) {
+      if (!file || !file.type.startsWith('image/')) return file;
+      try {
+        const bitmap = await createImageBitmap(file);
+        const scale = Math.min(1, maxEdge / Math.max(bitmap.width, bitmap.height));
+        const w = Math.max(1, Math.round(bitmap.width * scale));
+        const h = Math.max(1, Math.round(bitmap.height * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        canvas.getContext('2d').drawImage(bitmap, 0, 0, w, h);
+        bitmap.close();
+        const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', quality));
+        return blob ? new File([blob], 'query.jpg', { type: 'image/jpeg' }) : file;
+      } catch (_) {
+        return file;
+      }
+    }
+
     async function runSearch() {
       const btn = document.getElementById('btnSearch');
       const txt = document.getElementById('btnSearchText');
@@ -947,8 +966,10 @@
       fd.append('disable_image', document.getElementById('chkNoImg').checked);
       fd.append('disable_text', document.getElementById('chkNoTxt').checked);
       fd.append('tau', document.getElementById('tauSlider').value);
-      const file = document.getElementById('fileInput').files[0];
-      if (file) fd.append('file', file);
+      const rawFile = document.getElementById('fileInput').files[0];
+      if (rawFile && !document.getElementById('chkNoImg').checked) {
+        fd.append('file', await compressImageFile(rawFile));
+      }
 
       try {
         const res = await fetch(apiUrl('/api/search'), { method: 'POST', headers: authHeaders(), body: fd });

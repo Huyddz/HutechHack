@@ -4,6 +4,8 @@ import io
 import os
 import tempfile
 import time
+import urllib.request
+import zipfile
 from pathlib import Path
 from typing import Optional
 
@@ -148,6 +150,33 @@ def _compute_public_dataset_summary() -> tuple[list[dict], int]:
     return summary, int(total_images)
 
 
+def _ensure_cloud_artifacts(art_dir: str):
+    """Download and extract model bundle once when running on a stateless cloud host."""
+    bundle_url = os.environ.get("PRODUCTMATCH_BUNDLE_URL", "").strip()
+    marker = Path(art_dir) / "img_model_fold0.pt"
+    if not bundle_url or marker.exists():
+        return
+    if not bundle_url.startswith("https://"):
+        raise ValueError("PRODUCTMATCH_BUNDLE_URL must use https://")
+    Path(art_dir).mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(suffix=".zip", delete=False) as tmp:
+        tmp_path = tmp.name
+    try:
+        urllib.request.urlretrieve(bundle_url, tmp_path)
+        with zipfile.ZipFile(tmp_path, "r") as zf:
+            # Guard against zip-slip path traversal
+            root = Path(art_dir).resolve()
+            for member in zf.infolist():
+                target = (root / member.filename).resolve()
+                if not str(target).startswith(str(root) + os.sep):
+                    raise ValueError(f"Unsafe zip member: {member.filename}")
+            zf.extractall(art_dir)
+    finally:
+        if os.path.exists(tmp_path):
+            os.remove(tmp_path)
+
+
+_ensure_cloud_artifacts(ART_DIR)
 engine = ProductMatchEngine(art_dir=ART_DIR)
 _PUBLIC_DATASETS, _TOTAL_IMAGES = _compute_public_dataset_summary()
 
@@ -176,7 +205,7 @@ def health():
 def serve_image(filename: str):
     path = _safe_image_path(filename)
     if path:
-        return FileResponse(path)
+        return FileResponse(path, headers={"Cache-Control": "public, max-age=86400"})
     raise HTTPException(status_code=404, detail="Image not found")
 
 
