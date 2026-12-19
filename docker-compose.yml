@@ -8,8 +8,6 @@ services:
     environment:
       PRODUCTMATCH_ART_DIR: models/productmatch_deploy
       PRODUCTMATCH_IMG_DIR: data/raw/multimodal-product-matching-challenge/train_images
-      PRODUCTMATCH_DB_PATH: data/processed/productmatch.db
-      PRODUCTMATCH_EXTRA_PARQUET: data/processed/pricerunner_folds.parquet
       PRODUCTMATCH_API_KEY: "${PRODUCTMATCH_API_KEY:-}"
       PRODUCTMATCH_CORS_ORIGINS: "${PRODUCTMATCH_CORS_ORIGINS:-http://127.0.0.1:8000,http://localhost:8000,null}"
     volumes:

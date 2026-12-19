@@ -8,19 +8,16 @@ from pathlib import Path
 from typing import Optional
 
 import numpy as np
-from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Query, Request, UploadFile
+from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, Response
 from PIL import Image, UnidentifiedImageError
 
-from db import LocalProductDB
 from engine import ProductMatchEngine
 from predict import predict_dataset
 
 ART_DIR = os.environ.get("PRODUCTMATCH_ART_DIR", "models/productmatch_deploy")
 IMG_DIR = os.path.realpath(os.environ.get("PRODUCTMATCH_IMG_DIR", "data/raw/multimodal-product-matching-challenge/train_images"))
-DB_PATH = os.environ.get("PRODUCTMATCH_DB_PATH", "data/processed/productmatch.db")
-EXTRA_PARQUET = os.environ.get("PRODUCTMATCH_EXTRA_PARQUET", "data/processed/pricerunner_folds.parquet")
 API_KEY = os.environ.get("PRODUCTMATCH_API_KEY", "").strip()
 CORS_ORIGINS = [
     o.strip()
@@ -152,8 +149,6 @@ def _compute_public_dataset_summary() -> tuple[list[dict], int]:
 
 
 engine = ProductMatchEngine(art_dir=ART_DIR)
-db = LocalProductDB(db_path=DB_PATH)
-db.sync_gallery(engine.gallery_df, extra_parquet=EXTRA_PARQUET)
 _PUBLIC_DATASETS, _TOTAL_IMAGES = _compute_public_dataset_summary()
 
 
@@ -214,13 +209,10 @@ def get_random_sample():
 
 @app.get("/api/status")
 def get_status():
-    db_s = db.stats()
     return {
         "gallery_size": int(len(engine.gallery_df)),
-        "total_catalog_records": int(db_s["total_products"]),
         "total_images": _TOTAL_IMAGES,
         "total_datasets": len(_PUBLIC_DATASETS),
-        "total_queries": int(db_s["total_queries"]),
         "device": engine.device.upper(),
         "best_tau": engine.cfg.get("best_tau"),
         "val_f1_clean": engine.cfg.get("val_f1_clean"),
@@ -233,24 +225,10 @@ def get_status():
             "image_backbone": "ConvNeXt-Small",
             "text_backbone": "Multilingual-E5-Base",
             "reranker": "LightGBM",
-            "retrieval": "FAISS + TF-IDF + pHash + FTS5",
+            "retrieval": "FAISS + TF-IDF + pHash",
         },
         "datasets": _PUBLIC_DATASETS,
     }
-
-
-@app.get("/api/catalog-search", dependencies=[Depends(require_api_key)])
-def catalog_search(
-    q: str = Query(..., min_length=2, max_length=200),
-    limit: int = Query(10, ge=1, le=50),
-    source: Optional[str] = Query(None),
-):
-    return {"query": q, "results": db.search_fts(q, limit=limit, source=source)}
-
-
-@app.get("/api/history", dependencies=[Depends(require_api_key)])
-def query_history(limit: int = Query(20, ge=1, le=100)):
-    return {"items": db.get_history(limit=limit)}
 
 
 @app.post("/api/batch-predict", dependencies=[Depends(require_api_key)])
@@ -325,20 +303,4 @@ async def search_product(
         raise HTTPException(status_code=400, detail=str(e))
     latency_ms = round((time.perf_counter() - t0) * 1000, 1)
     out["latency_ms"] = latency_ms
-
-    # Augment with local SQLite FTS5 keyword/SKU hits across Gallery + extra catalog
-    db_hits = db.search_fts(query_title, limit=6) if query_title.strip() else []
-    seen_ids = {m["posting_id"] for m in out["matches"]}
-    out["db_related"] = [h for h in db_hits if h["posting_id"] not in seen_ids][:6]
-
-    db.log_query(
-        title=query_title,
-        has_image=out["modalities"]["has_image"],
-        has_text=out["modalities"]["has_text"],
-        tau_used=out["tau_used"],
-        match_count=len(out["matches"]),
-        reject_count=len(out["rejected_hard_negatives"]),
-        latency_ms=latency_ms,
-        top_match_id=out["matches"][0]["posting_id"] if out["matches"] else None,
-    )
     return out

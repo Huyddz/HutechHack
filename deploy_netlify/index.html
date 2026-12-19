@@ -552,15 +552,6 @@
             </div>
           </div>
         </div>
-
-        <!-- Local SQLite FTS5 Query Augmentation -->
-        <div id="dbRelatedWrap" class="hidden mt-12">
-          <div class="flex items-baseline justify-between border-b-2 border-line pb-3 mb-4">
-            <h3 class="font-display font-bold text-lg text-ink">Mở rộng từ cơ sở dữ liệu cục bộ (SQLite FTS5)</h3>
-            <span id="dbRelatedCount" class="font-mono text-[14px] text-cobalt font-semibold">0</span>
-          </div>
-          <div id="dbRelatedList" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4"></div>
-        </div>
       </div>
 
       <!-- TAB 2: BATCH PREDICT -->
@@ -631,35 +622,13 @@
           </div>
         </div>
 
-        <!-- Local DB Search & Query History -->
-        <div class="grid grid-cols-1 lg:grid-cols-12 gap-8 mt-8">
-          <div class="lg:col-span-5 bg-white border border-line p-8">
-            <h3 class="font-display font-bold text-lg text-ink mb-4">Tra cứu nhanh chỉ mục sản phẩm</h3>
-            <div id="apiKeyWrap" class="hidden mb-6 pb-6 border-b border-line">
-              <label for="apiKeyInput" class="block text-[13px] text-muted mb-1.5">Khóa truy cập dịch vụ</label>
-              <div class="flex gap-2">
-                <input id="apiKeyInput" type="password" placeholder="Nhập khóa truy cập nếu được cấp" class="flex-1 border border-line bg-paper px-3 py-2 text-[14px] font-mono outline-none focus:border-cobalt" />
-                <button type="button" onclick="saveApiKey()" class="px-4 py-2 bg-ink text-white text-[13px] font-medium hover:bg-cobalt transition-colors">Lưu</button>
-              </div>
-              <p id="authStateText" class="text-[12px] text-muted mt-2"></p>
-            </div>
-            <div>
-              <label for="ftsQueryInput" class="block text-[13px] text-muted mb-1.5">Tìm nhanh theo từ khóa hoặc mã SKU</label>
-              <div class="flex gap-2">
-                <input id="ftsQueryInput" type="text" placeholder="Ví dụ: iphone 8 64gb" class="flex-1 border border-line bg-paper px-3 py-2 text-[14px] outline-none focus:border-cobalt" />
-                <button type="button" onclick="runCatalogSearch()" class="px-4 py-2 bg-cobalt text-white text-[13px] font-medium hover:bg-cobalt-dark transition-colors">Tìm</button>
-              </div>
-              <div id="ftsResults" class="mt-4 divide-y divide-line text-[13px]"></div>
-            </div>
+        <div id="apiKeyWrap" class="hidden mt-8 bg-white border border-line p-8 max-w-lg">
+          <label for="apiKeyInput" class="block font-display font-bold text-base text-ink mb-2">Khóa truy cập dịch vụ</label>
+          <div class="flex gap-2">
+            <input id="apiKeyInput" type="password" placeholder="Nhập khóa truy cập nếu được cấp" class="flex-1 border border-line bg-paper px-3 py-2 text-[14px] font-mono outline-none focus:border-cobalt" />
+            <button type="button" onclick="saveApiKey()" class="px-4 py-2 bg-ink text-white text-[13px] font-medium hover:bg-cobalt transition-colors">Lưu</button>
           </div>
-
-          <div class="lg:col-span-7 bg-white border border-line p-8">
-            <div class="flex items-center justify-between mb-4">
-              <h3 class="font-display font-bold text-lg text-ink">Lịch sử truy vấn gần đây</h3>
-              <button type="button" onclick="loadHistory()" class="text-[13px] text-cobalt hover:underline">Làm mới</button>
-            </div>
-            <div id="historyList" class="divide-y divide-line text-[13px] text-muted">Chưa có lịch sử.</div>
-          </div>
+          <p id="authStateText" class="text-[12px] text-muted mt-2"></p>
         </div>
       </div>
     </section>
@@ -707,8 +676,7 @@
       const val = document.getElementById('apiKeyInput').value.trim();
       if (val) sessionStorage.setItem('pm_api_key', val);
       else sessionStorage.removeItem('pm_api_key');
-      showToast(val ? 'Đã lưu API Key cho phiên hiện tại.' : 'Đã xóa API Key.');
-      loadHistory();
+      showToast(val ? 'Đã lưu khóa truy cập cho phiên hiện tại.' : 'Đã xóa khóa truy cập.');
     }
 
     function showToast(msg, isError = false) {
@@ -876,8 +844,8 @@
         const arch = s.architecture || {};
         document.getElementById('statCards').innerHTML = [
           ['Gallery đang phục vụ', (s.gallery_size || 0).toLocaleString(), 'bản ghi đã đồng bộ vector', 'lg:col-span-3'],
-          ['Tổng chỉ mục FTS5', (s.total_catalog_records || 0).toLocaleString(), `${s.total_datasets || 0} bộ dữ liệu tích hợp`, 'lg:col-span-3'],
           ['Tổng số ảnh dữ liệu', (s.total_images || 0).toLocaleString(), 'ảnh sản phẩm đã kiểm kê', 'lg:col-span-3'],
+          ['Bộ dữ liệu tích hợp', s.total_datasets || 0, 'nguồn chuẩn hóa', 'lg:col-span-3'],
           ['Validation F1', s.val_f1_clean ?? 'N/A', `ngưỡng tối ưu τ = ${defaultTau}`, 'lg:col-span-3'],
         ].map(([k, v, sub, span]) => `
           <div class="${span} bg-white border border-line p-6">
@@ -891,11 +859,10 @@
           ['Image Backbone', arch.image_backbone || 'ConvNeXt-Small'],
           ['Text Backbone', arch.text_backbone || 'Multilingual-E5-Base'],
           ['Bộ xếp hạng lại', `${arch.reranker || 'LightGBM'} (${s.feature_count || 21} đặc trưng)`],
-          ['Cơ chế truy xuất', arch.retrieval || 'FAISS + TF-IDF + pHash + FTS5'],
+          ['Cơ chế truy xuất', arch.retrieval || 'FAISS + TF-IDF + pHash'],
           ['Không gian vector', `${s.emb_dim || 512} chiều · ảnh ${s.img_size || 256}×${s.img_size || 256}px`],
           ['Thiết bị suy luận', s.device || 'CPU'],
           ['Chế độ truy cập', s.security_mode || 'Public Demo'],
-          ['Lượt truy vấn đã ghi', (s.total_queries ?? 0).toLocaleString()],
         ].map(([k, v]) => `
           <div class="py-3 flex justify-between gap-4">
             <dt class="text-muted shrink-0">${escapeHtml(k)}</dt>
@@ -934,7 +901,6 @@
         } else {
           keyWrap.classList.add('hidden');
         }
-        loadHistory();
       } catch (err) {
         setApiConnectionState(false);
         if (manualRetry) showToast('Vẫn chưa kết nối được API. Kiểm tra ./start.sh.', true);
@@ -1045,58 +1011,6 @@
         || '<p class="text-[15px] text-muted py-10">Không có sản phẩm nào đạt ngưỡng &tau; hiện tại. Thử giảm nhẹ &tau;.</p>';
       document.getElementById('rejectList').innerHTML = out.rejected_hard_negatives.map(rowTemplate).join('')
         || '<p class="text-[15px] text-muted py-10">Không có ứng viên mâu thuẫn thuộc tính gần ngưỡng.</p>';
-
-      const related = out.db_related || [];
-      const wrap = document.getElementById('dbRelatedWrap');
-      if (related.length) {
-        wrap.classList.remove('hidden');
-        document.getElementById('dbRelatedCount').textContent = related.length;
-        document.getElementById('dbRelatedList').innerHTML = related.map(r => `
-          <div class="bg-white border border-line p-4">
-            <div class="flex justify-between gap-2 text-[11px] font-mono text-muted mb-1">
-              <span>${escapeHtml(r.source)}</span>
-              <span>${escapeHtml(r.posting_id)}</span>
-            </div>
-            <p class="text-[14px] font-medium text-ink leading-snug">${escapeHtml(r.title)}</p>
-          </div>
-        `).join('');
-      } else {
-        wrap.classList.add('hidden');
-      }
-    }
-
-    async function runCatalogSearch() {
-      const q = document.getElementById('ftsQueryInput').value.trim();
-      if (q.length < 2) { showToast('Nhập ít nhất 2 ký tự để tìm.', true); return; }
-      try {
-        const res = await fetch(apiUrl(`/api/catalog-search?q=${encodeURIComponent(q)}&limit=8`), { headers: authHeaders() });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.detail || 'Lỗi truy vấn DB.');
-        document.getElementById('ftsResults').innerHTML = (data.results || []).map(r => `
-          <div class="py-2.5 flex justify-between gap-3">
-            <div class="min-w-0">
-              <div class="font-medium text-ink truncate">${escapeHtml(r.title)}</div>
-              <div class="font-mono text-[11px] text-muted">${escapeHtml(r.source)} · ${escapeHtml(r.posting_id)}</div>
-            </div>
-          </div>
-        `).join('') || '<p class="text-muted py-2">Không tìm thấy bản ghi khớp.</p>';
-      } catch (err) {
-        showToast(err.message, true);
-      }
-    }
-
-    async function loadHistory() {
-      try {
-        const res = await fetch(apiUrl('/api/history?limit=10'), { headers: authHeaders() });
-        if (!res.ok) return;
-        const data = await res.json();
-        document.getElementById('historyList').innerHTML = (data.items || []).map(h => `
-          <div class="py-2.5 flex flex-wrap items-center justify-between gap-2">
-            <span class="text-ink truncate max-w-[60%]">${escapeHtml(h.title || '[Chỉ có ảnh]')}</span>
-            <span class="font-mono text-[12px] text-muted">&tau;=${h.tau_used} · match ${h.match_count} · ${h.latency_ms}ms</span>
-          </div>
-        `).join('') || '<p class="py-3 text-muted">Chưa có truy vấn nào được ghi lại.</p>';
-      } catch (_) {}
     }
 
     function rowTemplate(item) {
