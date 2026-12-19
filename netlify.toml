@@ -1,0 +1,16 @@
+[build]
+  publish = "deploy_netlify"
+  command = "mkdir -p deploy_netlify && cp index.html deploy_netlify/index.html"
+
+[[headers]]
+  for = "/*"
+  [headers.values]
+    X-Frame-Options = "DENY"
+    X-Content-Type-Options = "nosniff"
+    Referrer-Policy = "same-origin"
+    Permissions-Policy = "camera=(), microphone=(), geolocation=()"
+
+[[redirects]]
+  from = "/*"
+  to = "/index.html"
+  status = 200

@@ -1,0 +1,1172 @@
+<!DOCTYPE html>
+<html lang="vi" class="scroll-smooth">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ProductMatch — Đối sánh Sản phẩm Đa phương thức</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet" />
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          colors: {
+            paper: '#FAFAFA',
+            ink: '#0F172A',
+            muted: '#475569',
+            line: '#E2E8F0',
+            cobalt: '#2563EB',
+            'cobalt-dark': '#1D4ED8',
+          },
+          fontFamily: {
+            display: ['"Plus Jakarta Sans"', 'Inter', 'system-ui', 'sans-serif'],
+            sans: ['Inter', 'system-ui', 'sans-serif'],
+            mono: ['"JetBrains Mono"', 'ui-monospace', 'monospace'],
+          },
+        },
+      },
+    };
+  </script>
+  <style>
+    :root {
+      color-scheme: light;
+    }
+    html, body {
+      background-color: #FAFAFA;
+      color: #0F172A;
+      font-family: 'Inter', system-ui, sans-serif;
+      font-size: 15px;
+      line-height: 1.6;
+      -webkit-font-smoothing: antialiased;
+    }
+    .hero-title {
+      font-family: 'Plus Jakarta Sans', 'Inter', system-ui, sans-serif;
+      font-size: clamp(2.5rem, 6vw, 5rem);
+      line-height: 1.02;
+      letter-spacing: -0.035em;
+    }
+    .section-title {
+      font-family: 'Plus Jakarta Sans', 'Inter', system-ui, sans-serif;
+      font-size: clamp(1.75rem, 3vw, 2.5rem);
+      line-height: 1.12;
+      letter-spacing: -0.025em;
+    }
+    .nav-glass {
+      background: rgba(250, 250, 250, 0.78);
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+    }
+    .reveal {
+      opacity: 0;
+      transform: translateY(18px);
+      transition: opacity 0.6s cubic-bezier(0.22, 1, 0.36, 1), transform 0.6s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    .reveal.visible {
+      opacity: 1;
+      transform: translateY(0);
+    }
+    .bento-cell {
+      transition: border-color 0.25s ease, transform 0.25s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    .bento-cell:hover {
+      border-color: #94A3B8;
+      transform: translateY(-2px);
+    }
+    .result-row {
+      transition: border-color 0.2s ease, background-color 0.2s ease;
+    }
+    .result-row:hover {
+      border-color: #CBD5E1;
+      background-color: #FFFFFF;
+    }
+    .prob-fill {
+      transition: width 0.55s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    @keyframes shimmer {
+      0% { background-position: -500px 0; }
+      100% { background-position: 500px 0; }
+    }
+    .skeleton {
+      background: linear-gradient(90deg, #F1F5F9 25%, #E2E8F0 50%, #F1F5F9 75%);
+      background-size: 1000px 100%;
+      animation: shimmer 1.4s infinite linear;
+    }
+    .tab-panel { display: none; }
+    .tab-panel.active { display: block; }
+    .dropzone-active {
+      border-color: #2563EB !important;
+      background-color: #EFF6FF !important;
+    }
+    input[type="range"] {
+      -webkit-appearance: none;
+      appearance: none;
+      height: 4px;
+      background: #CBD5E1;
+      border-radius: 2px;
+      outline: none;
+    }
+    input[type="range"]::-webkit-slider-thumb {
+      -webkit-appearance: none;
+      appearance: none;
+      width: 16px;
+      height: 16px;
+      background: #2563EB;
+      border: 2px solid #FFFFFF;
+      border-radius: 2px;
+      box-shadow: 0 1px 4px rgba(15, 23, 42, 0.25);
+      cursor: pointer;
+      transition: transform 0.15s ease;
+    }
+    input[type="range"]::-webkit-slider-thumb:hover {
+      transform: scale(1.12);
+    }
+    input[type="range"]::-moz-range-thumb {
+      width: 16px;
+      height: 16px;
+      background: #2563EB;
+      border: 2px solid #FFFFFF;
+      border-radius: 2px;
+      box-shadow: 0 1px 4px rgba(15, 23, 42, 0.25);
+      cursor: pointer;
+    }
+    .toggle-track {
+      transition: background-color 0.2s ease;
+    }
+    .toggle-thumb {
+      transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    input:checked + .toggle-track {
+      background-color: #2563EB;
+    }
+    input:checked + .toggle-track .toggle-thumb {
+      transform: translateX(18px);
+    }
+  </style>
+</head>
+<body class="bg-paper text-ink selection:bg-cobalt selection:text-white">
+  <!-- Sticky Glassmorphic Navigation (only glassmorphism surface) -->
+  <header class="sticky top-0 z-40 nav-glass border-b border-line">
+    <div class="max-w-[1320px] mx-auto px-6 md:px-10 h-16 flex items-center justify-between gap-4">
+      <a href="#top" class="flex items-center gap-3 shrink-0 group">
+        <svg class="w-6 h-6 text-ink transition-transform duration-200 group-hover:scale-105" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <rect x="2" y="2" width="8" height="8"></rect>
+          <rect x="14" y="14" width="8" height="8"></rect>
+          <line x1="10" y1="6" x2="18" y2="6"></line>
+          <line x1="18" y1="6" x2="18" y2="14"></line>
+          <circle cx="18" cy="6" r="2" fill="#2563EB" stroke="none"></circle>
+        </svg>
+        <span class="font-display font-bold text-base tracking-tight text-ink">ProductMatch</span>
+      </a>
+
+      <nav class="hidden md:flex items-center gap-8 text-[14px] font-medium text-muted">
+        <a href="#architecture" class="hover:text-ink transition-colors">Kiến trúc</a>
+        <a href="#guide" class="hover:text-ink transition-colors">Hướng dẫn</a>
+        <a href="#workspace" class="hover:text-ink transition-colors">Công cụ đối sánh</a>
+      </nav>
+
+      <div class="flex items-center gap-4 shrink-0">
+        <div id="navStatus" class="hidden sm:flex items-center gap-2 text-[13px] font-mono text-muted">
+          <span id="navStatusDot" class="w-2 h-2 bg-slate-400"></span>
+          <span id="navStatusText">Đang kiểm tra API...</span>
+        </div>
+        <a href="#workspace" class="px-4 py-2 bg-ink hover:bg-cobalt text-white text-[13px] font-medium transition-colors active:scale-[0.98]">
+          Mở công cụ
+        </a>
+      </div>
+    </div>
+  </header>
+
+  <main id="top">
+    <!-- Asymmetric Editorial Hero -->
+    <section class="max-w-[1320px] mx-auto px-6 md:px-10 pt-16 pb-20 md:pt-24 md:pb-28 border-b border-line">
+      <div class="grid grid-cols-1 md:grid-cols-12 gap-10 md:gap-8 items-end">
+        <div class="md:col-span-8 reveal visible">
+          <h1 class="hero-title font-extrabold text-ink">
+            Đối sánh sản phẩm<br />
+            chính xác đến từng<br />
+            <span class="text-cobalt">thuộc tính định danh.</span>
+          </h1>
+          <p class="mt-8 text-[16px] md:text-[17px] text-muted max-w-2xl leading-[1.65]">
+            ProductMatch kết hợp học biểu diễn đa phương thức (ConvNeXt, multilingual-e5, TF-IDF, pHash) với cơ chế kiểm chứng thuộc tính ba trạng thái và cắt cạnh đồ thị chống mâu thuẫn, giúp phân tách rạch ròi các biến thể gần giống như 128GB và 256GB ngay cả khi thiếu ảnh hoặc thiếu tiêu đề.
+          </p>
+          <div class="mt-10 flex flex-wrap items-center gap-4">
+            <a href="#workspace" class="inline-flex items-center gap-2.5 px-6 py-3.5 bg-cobalt hover:bg-cobalt-dark text-white text-[15px] font-semibold transition-all active:scale-[0.98]">
+              Bắt đầu đối sánh
+              <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <line x1="5" y1="12" x2="19" y2="12"></line>
+                <polyline points="12 5 19 12 12 19"></polyline>
+              </svg>
+            </a>
+            <a href="#guide" class="inline-flex items-center gap-2 px-6 py-3.5 border border-line hover:border-ink text-ink text-[15px] font-medium transition-colors">
+              Xem hướng dẫn thao tác
+            </a>
+          </div>
+        </div>
+
+        <!-- Custom Abstract Geometric Vector Illustration -->
+        <div class="md:col-span-4 flex flex-col justify-end reveal visible">
+          <svg class="w-full max-w-[340px] md:ml-auto text-ink" viewBox="0 0 320 260" fill="none" aria-label="Minh họa đồ thị đối sánh vector và cắt cạnh mâu thuẫn">
+            <line x1="40" y1="40" x2="280" y2="40" stroke="#E2E8F0" stroke-width="1"></line>
+            <line x1="40" y1="130" x2="280" y2="130" stroke="#E2E8F0" stroke-width="1"></line>
+            <line x1="40" y1="220" x2="280" y2="220" stroke="#E2E8F0" stroke-width="1"></line>
+            <line x1="40" y1="40" x2="40" y2="220" stroke="#E2E8F0" stroke-width="1"></line>
+            <line x1="160" y1="40" x2="160" y2="220" stroke="#E2E8F0" stroke-width="1"></line>
+            <line x1="280" y1="40" x2="280" y2="220" stroke="#E2E8F0" stroke-width="1"></line>
+            <!-- Valid Cluster A -->
+            <line x1="78" y1="78" x2="132" y2="108" stroke="#2563EB" stroke-width="2"></line>
+            <line x1="78" y1="78" x2="90" y2="152" stroke="#2563EB" stroke-width="2"></line>
+            <line x1="132" y1="108" x2="90" y2="152" stroke="#2563EB" stroke-width="2"></line>
+            <!-- Pruned Conflict Bridge -->
+            <line x1="132" y1="108" x2="206" y2="138" stroke="#DC2626" stroke-width="1.5" stroke-dasharray="5 5"></line>
+            <line x1="164" y1="117" x2="174" y2="129" stroke="#DC2626" stroke-width="2"></line>
+            <line x1="174" y1="117" x2="164" y2="129" stroke="#DC2626" stroke-width="2"></line>
+            <!-- Valid Cluster B -->
+            <line x1="206" y1="138" x2="256" y2="86" stroke="#0F172A" stroke-width="2"></line>
+            <line x1="206" y1="138" x2="242" y2="188" stroke="#0F172A" stroke-width="2"></line>
+            <line x1="256" y1="86" x2="242" y2="188" stroke="#0F172A" stroke-width="2"></line>
+            <!-- Nodes -->
+            <rect x="70" y="70" width="16" height="16" fill="#2563EB"></rect>
+            <rect x="124" y="100" width="16" height="16" fill="#2563EB"></rect>
+            <rect x="82" y="144" width="16" height="16" fill="#2563EB"></rect>
+            <rect x="198" y="130" width="16" height="16" fill="#0F172A"></rect>
+            <rect x="248" y="78" width="16" height="16" fill="#0F172A"></rect>
+            <rect x="234" y="180" width="16" height="16" fill="#0F172A"></rect>
+            <!-- Labels -->
+            <text x="58" y="186" fill="#2563EB" font-family="JetBrains Mono, monospace" font-size="11">Cụm 128GB</text>
+            <text x="196" y="214" fill="#0F172A" font-family="JetBrains Mono, monospace" font-size="11">Cụm 256GB</text>
+            <text x="148" y="96" fill="#DC2626" font-family="JetBrains Mono, monospace" font-size="10">Cut</text>
+          </svg>
+          <div class="mt-6 pt-5 border-t border-line flex justify-between text-[13px] font-mono text-muted">
+            <span>Validation F1: <strong class="text-ink" id="heroF1">0.8837</strong></span>
+            <span>&tau; mặc định: <strong class="text-cobalt" id="heroTau">0.74</strong></span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- API Offline Diagnostic Banner (shown cleanly when API is unreachable) -->
+    <div id="apiOfflineBanner" class="hidden max-w-[1320px] mx-auto px-6 md:px-10 pt-8">
+      <div class="border-l-4 border-red-600 bg-white border border-line p-6 flex flex-col md:flex-row md:items-center justify-between gap-6">
+        <div>
+          <h2 class="font-display font-bold text-base text-ink">Chưa kết nối được máy chủ API cục bộ</h2>
+          <p class="mt-1.5 text-[15px] text-muted">
+            Giao diện đang cố truy cập <code id="offlineTargetUrl" class="font-mono text-[13px] bg-slate-100 px-1.5 py-0.5 text-ink"></code>. Hãy chạy <code class="font-mono text-[13px] bg-slate-100 px-1.5 py-0.5 text-ink">./start.sh</code> tại thư mục dự án và chờ 15–30 giây để mô hình nạp xong, sau đó nhấn thử lại.
+          </p>
+        </div>
+        <button type="button" onclick="loadSystemStatus(true)" class="shrink-0 px-5 py-2.5 border border-ink bg-ink hover:bg-cobalt hover:border-cobalt text-white text-[14px] font-medium transition-colors active:scale-[0.98]">
+          Thử kết nối lại
+        </button>
+      </div>
+    </div>
+
+    <!-- Strict 12-Column Bento Grid: Architecture -->
+    <section id="architecture" class="max-w-[1320px] mx-auto px-6 md:px-10 py-20 md:py-24 border-b border-line">
+      <div class="grid grid-cols-1 md:grid-cols-12 gap-6 mb-14 reveal">
+        <div class="md:col-span-5">
+          <h2 class="section-title font-bold text-ink">Kiến trúc năm tầng cho dữ liệu thực tế</h2>
+        </div>
+        <div class="md:col-span-7 md:pl-8 flex items-end">
+          <p class="text-[15px] text-muted max-w-xl">
+            Tách biệt rõ bước truy xuất ngữ nghĩa bằng học sâu và bước kiểm chứng thuộc tính định lượng, đảm bảo độ phủ ứng viên cao nhưng vẫn chặn đứng các lỗi ghép nhầm biến thể.
+          </p>
+        </div>
+      </div>
+
+      <div class="grid grid-cols-1 md:grid-cols-12 gap-5">
+        <article class="md:col-span-7 bg-white border border-line p-8 md:p-10 bento-cell reveal">
+          <div class="font-mono text-[13px] text-cobalt font-medium mb-4">01 / Biểu diễn đa phương thức</div>
+          <h3 class="font-display text-xl font-bold text-ink">ConvNeXt + multilingual-e5 + TF-IDF</h3>
+          <p class="mt-3 text-[15px] text-muted max-w-lg">
+            Hợp nhất đặc trưng hình ảnh 256&times;256, ngữ nghĩa văn bản đa ngôn ngữ và khớp ký tự/mã SKU ở không gian 512 chiều chuẩn hóa L2 cùng hàm mất mát Sub-center ArcFace.
+          </p>
+        </article>
+
+        <article class="md:col-span-5 bg-white border border-line p-8 md:p-10 bento-cell reveal">
+          <div class="font-mono text-[13px] text-cobalt font-medium mb-4">02 / Truy xuất đa kênh</div>
+          <h3 class="font-display text-xl font-bold text-ink">FAISS &amp; pHash Hamming</h3>
+          <p class="mt-3 text-[15px] text-muted">
+            Mở rộng truy vấn &alpha;-QE giảm bỏ sót do khác góc chụp, hợp nhất Top-K trên ba không gian vector cùng khoảng cách băm nhận thức ảnh.
+          </p>
+        </article>
+
+        <article class="md:col-span-5 bg-white border border-line p-8 md:p-10 bento-cell reveal">
+          <div class="font-mono text-[13px] text-cobalt font-medium mb-4">03 / Xếp hạng thuộc tính</div>
+          <h3 class="font-display text-xl font-bold text-ink">LightGBM + Tri-state Attrs</h3>
+          <p class="mt-3 text-[15px] text-muted">
+            Quy đổi đơn vị chuẩn (GB, g, ml, pack), chuẩn hóa tiếng Việt không dấu, bảo vệ nhãn 4G/5G và so sánh ba trạng thái Khớp / Không rõ / Mâu thuẫn.
+          </p>
+        </article>
+
+        <article class="md:col-span-7 bg-white border border-line p-8 md:p-10 bento-cell reveal">
+          <div class="font-mono text-[13px] text-cobalt font-medium mb-4">04 / Hậu xử lý &amp; Dự phòng thiếu dữ liệu</div>
+          <h3 class="font-display text-xl font-bold text-ink">Modality Dropout &amp; Conflict-Aware Pruning</h3>
+          <p class="mt-3 text-[15px] text-muted max-w-lg">
+            Mô hình tự xử lý giá trị thiếu khi mất ảnh hoặc mất tiêu đề; ở tầng đồ thị, thuật toán tự động cắt cạnh yếu nhất trên mọi đường đi nối hai đỉnh có mâu thuẫn thuộc tính cứng.
+          </p>
+        </article>
+      </div>
+    </section>
+
+    <!-- User Guide Section (strict 12-col editorial row, flat, generous spacing) -->
+    <section id="guide" class="max-w-[1320px] mx-auto px-6 md:px-10 py-20 md:py-24 border-b border-line">
+      <div class="grid grid-cols-1 md:grid-cols-12 gap-6 mb-14 reveal">
+        <div class="md:col-span-6">
+          <h2 class="section-title font-bold text-ink">Hướng dẫn thao tác nhanh</h2>
+        </div>
+        <div class="md:col-span-6 flex items-end md:justify-end">
+          <p class="text-[15px] text-muted max-w-md">
+            Toàn bộ quy trình thử nghiệm diễn ra trực tiếp trên giao diện, không yêu cầu gõ lệnh phức tạp.
+          </p>
+        </div>
+      </div>
+
+      <div class="grid grid-cols-1 md:grid-cols-12 gap-8 reveal">
+        <div class="md:col-span-3 border-t-2 border-ink pt-5">
+          <div class="font-mono text-[13px] text-cobalt font-semibold">Bước 01</div>
+          <h3 class="font-display font-bold text-lg text-ink mt-2">Nạp truy vấn</h3>
+          <p class="mt-2 text-[15px] text-muted">
+            Kéo thả ảnh sản phẩm, nhập tiêu đề, hoặc nhấn <strong>Lấy mẫu ngẫu nhiên</strong> để nạp ngay một bản ghi thật từ kho Gallery.
+          </p>
+        </div>
+        <div class="md:col-span-3 border-t-2 border-line pt-5">
+          <div class="font-mono text-[13px] text-cobalt font-semibold">Bước 02</div>
+          <h3 class="font-display font-bold text-lg text-ink mt-2">Kiểm thử thiếu dữ liệu</h3>
+          <p class="mt-2 text-[15px] text-muted">
+            Bật công tắc <strong>Giả lập thiếu ảnh</strong> hoặc <strong>Giả lập thiếu text</strong> để kiểm chứng khả năng dự phòng của mô hình.
+          </p>
+        </div>
+        <div class="md:col-span-3 border-t-2 border-line pt-5">
+          <div class="font-mono text-[13px] text-cobalt font-semibold">Bước 03</div>
+          <h3 class="font-display font-bold text-lg text-ink mt-2">Điều chỉnh ngưỡng &tau;</h3>
+          <p class="mt-2 text-[15px] text-muted">
+            Kéo thanh trượt từ 0.10 đến 0.95. Giảm &tau; để lấy rộng hơn (tăng Recall), tăng &tau; để lọc khắt khe hơn (tăng Precision).
+          </p>
+        </div>
+        <div class="md:col-span-3 border-t-2 border-line pt-5">
+          <div class="font-mono text-[13px] text-cobalt font-semibold">Bước 04</div>
+          <h3 class="font-display font-bold text-lg text-ink mt-2">Xuất kết quả hàng loạt</h3>
+          <p class="mt-2 text-[15px] text-muted">
+            Chuyển sang mục <strong>Xử lý hàng loạt</strong>, tải tệp <code class="font-mono text-[13px]">.csv</code> hoặc <code class="font-mono text-[13px]">.parquet</code> mới để nhận ngay tệp <code class="font-mono text-[13px]">submission.csv</code>.
+          </p>
+        </div>
+      </div>
+
+      <!-- Visual Threshold Tau Legend -->
+      <div class="mt-14 pt-8 border-t border-line grid grid-cols-1 md:grid-cols-12 gap-6 items-center reveal">
+        <div class="md:col-span-4">
+          <h3 class="font-display font-bold text-base text-ink">Chú thích ngưỡng quyết định &tau; (t)</h3>
+          <p class="mt-1.5 text-[15px] text-muted">
+            Mỗi cặp ứng viên được LightGBM chấm xác suất trùng khớp <span class="font-mono text-[13px]">p &isin; [0, 1]</span>. Hệ thống chỉ giữ lại ứng viên khi <span class="font-mono text-[13px]">p &ge; &tau;</span> và không có mâu thuẫn thuộc tính cứng.
+          </p>
+        </div>
+        <div class="md:col-span-8">
+          <div class="h-2.5 w-full flex overflow-hidden border border-line">
+            <div class="w-[45%] bg-slate-200" title="0.10 - 0.50: Ưu tiên độ phủ"></div>
+            <div class="w-[30%] bg-cobalt" title="0.50 - 0.80: Vùng cân bằng (tối ưu tại 0.74)"></div>
+            <div class="w-[25%] bg-ink" title="0.80 - 0.95: Ưu tiên độ chính xác"></div>
+          </div>
+          <div class="mt-3 grid grid-cols-3 gap-4 text-[13px]">
+            <div>
+              <div class="font-mono font-semibold text-ink">0.10 – 0.49</div>
+              <div class="text-muted mt-0.5">Mở rộng (Recall cao, dễ ghép nhầm sản phẩm gần giống).</div>
+            </div>
+            <div>
+              <div class="font-mono font-semibold text-cobalt">0.50 – 0.79</div>
+              <div class="text-muted mt-0.5">Cân bằng. Giá trị tối ưu mặc định là <strong class="text-ink">0.74</strong>.</div>
+            </div>
+            <div>
+              <div class="font-mono font-semibold text-ink">0.80 – 0.95</div>
+              <div class="text-muted mt-0.5">Khắt khe (Precision cao, có thể bỏ sót khác góc chụp).</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Interactive Workspace Section -->
+    <section id="workspace" class="max-w-[1320px] mx-auto px-6 md:px-10 py-20 md:py-24">
+      <div class="flex flex-col md:flex-row md:items-end justify-between gap-6 border-b border-line pb-5 mb-10">
+        <div>
+          <h2 class="section-title font-bold text-ink">Không gian làm việc</h2>
+          <p class="mt-2 text-[15px] text-muted">Thực hiện đối sánh đơn lẻ, chạy hàng loạt hoặc kiểm tra trạng thái hệ thống.</p>
+        </div>
+
+        <div class="flex items-center gap-6 overflow-x-auto" role="tablist">
+          <button data-tab="search" class="tab-btn whitespace-nowrap pb-2 text-[15px] font-semibold border-b-2 border-cobalt text-ink transition-colors">
+            Đối sánh đơn lẻ
+          </button>
+          <button data-tab="batch" class="tab-btn whitespace-nowrap pb-2 text-[15px] font-medium border-b-2 border-transparent text-muted hover:text-ink transition-colors">
+            Xử lý hàng loạt
+          </button>
+          <button data-tab="system" class="tab-btn whitespace-nowrap pb-2 text-[15px] font-medium border-b-2 border-transparent text-muted hover:text-ink transition-colors">
+            Hệ thống &amp; Dữ liệu
+          </button>
+        </div>
+      </div>
+
+      <!-- TAB 1: SEARCH -->
+      <div id="tab-search" class="tab-panel active">
+        <div class="grid grid-cols-1 lg:grid-cols-12 gap-8 mb-12">
+          <!-- Query Form (flat surface, single hairline border, no nested card borders) -->
+          <div class="lg:col-span-8 bg-white border border-line p-6 md:p-8">
+            <div class="flex flex-wrap items-center justify-between gap-4 pb-6 border-b border-line">
+              <div>
+                <h3 class="font-display font-bold text-lg text-ink">Dữ liệu truy vấn</h3>
+                <p class="text-[14px] text-muted mt-0.5">Cung cấp ảnh, tiêu đề hoặc cả hai phương thức để bắt đầu.</p>
+              </div>
+              <button type="button" onclick="loadRandomSample()" id="btnRandom" class="inline-flex items-center gap-2 px-4 py-2 border border-line hover:border-ink text-ink text-[14px] font-medium transition-colors active:scale-[0.98]">
+                <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                  <polyline points="16 3 21 3 21 8"></polyline>
+                  <line x1="4" y1="20" x2="21" y2="3"></line>
+                  <polyline points="21 16 21 21 16 21"></polyline>
+                  <line x1="15" y1="15" x2="21" y2="21"></line>
+                </svg>
+                Lấy mẫu ngẫu nhiên
+              </button>
+            </div>
+
+            <div class="grid grid-cols-1 md:grid-cols-12 gap-6 py-6">
+              <!-- Image Dropzone -->
+              <div class="md:col-span-4">
+                <div id="dropzone" class="relative h-48 border border-dashed border-slate-300 bg-paper flex flex-col items-center justify-center p-4 text-center cursor-pointer transition-colors hover:border-cobalt">
+                  <img id="previewImg" class="max-h-40 max-w-full object-contain hidden" alt="Ảnh sản phẩm truy vấn" />
+                  <div id="dropHint" class="flex flex-col items-center gap-2.5 text-muted">
+                    <svg class="w-6 h-6 text-slate-500" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+                      <rect x="3" y="3" width="18" height="18"></rect>
+                      <circle cx="8.5" cy="8.5" r="1.5"></circle>
+                      <polyline points="21 15 16 10 5 21"></polyline>
+                    </svg>
+                    <span class="text-[14px] font-medium text-ink">Kéo thả hoặc chọn ảnh</span>
+                    <span class="text-[12px] text-muted">JPG, PNG, WebP</span>
+                  </div>
+                  <button type="button" id="btnClearImg" onclick="clearImage(event)" class="hidden absolute top-2 right-2 w-7 h-7 bg-ink text-white text-sm leading-none hover:bg-red-600 transition-colors" aria-label="Xóa ảnh">
+                    &times;
+                  </button>
+                  <input type="file" id="fileInput" accept="image/*" class="hidden" onchange="previewUpload(event)" />
+                  <input type="hidden" id="sampleImgName" />
+                </div>
+                <p class="mt-2 text-[12px] text-muted">Dùng để trích xuất ConvNeXt 512 chiều và băm pHash.</p>
+              </div>
+
+              <!-- Title + Modality Toggles + Threshold -->
+              <div class="md:col-span-8 flex flex-col justify-between gap-5">
+                <div>
+                  <label for="titleInput" class="block text-[14px] font-medium text-ink mb-2">Tiêu đề sản phẩm</label>
+                  <textarea id="titleInput" rows="3" placeholder="Ví dụ: Apple iPhone 15 128GB Pro chính hãng..." class="w-full border border-line bg-paper focus:bg-white focus:border-cobalt outline-none px-4 py-3 text-[15px] text-ink transition-colors resize-none"></textarea>
+                  <p class="mt-1.5 text-[12px] text-muted">Hỗ trợ tiếng Việt có dấu hoặc không dấu; tự quy đổi đơn vị (kg/g, TB/GB, L/ml).</p>
+                </div>
+
+                <div class="flex flex-wrap items-center gap-6 pt-1">
+                  <label class="inline-flex items-center gap-2.5 cursor-pointer select-none">
+                    <input type="checkbox" id="chkNoImg" class="sr-only" />
+                    <span class="toggle-track relative w-9 h-5 bg-slate-300">
+                      <span class="toggle-thumb absolute left-0.5 top-0.5 w-4 h-4 bg-white"></span>
+                    </span>
+                    <span class="text-[14px] text-ink">Giả lập thiếu ảnh</span>
+                  </label>
+                  <label class="inline-flex items-center gap-2.5 cursor-pointer select-none">
+                    <input type="checkbox" id="chkNoTxt" class="sr-only" />
+                    <span class="toggle-track relative w-9 h-5 bg-slate-300">
+                      <span class="toggle-thumb absolute left-0.5 top-0.5 w-4 h-4 bg-white"></span>
+                    </span>
+                    <span class="text-[14px] text-ink">Giả lập thiếu text</span>
+                  </label>
+                </div>
+              </div>
+            </div>
+
+            <!-- Threshold Control with Inline Annotation -->
+            <div class="border-t border-line pt-6 pb-6">
+              <div class="flex flex-wrap items-center justify-between gap-3 mb-3">
+                <label for="tauSlider" class="text-[14px] font-medium text-ink">
+                  Ngưỡng quyết định &tau; (t):
+                  <span id="tauHintText" class="font-normal text-cobalt ml-1.5">Cân bằng &mdash; khuyến nghị</span>
+                </label>
+                <div class="flex items-center gap-3">
+                  <span id="tauLabel" class="font-mono text-[15px] font-semibold text-ink">0.74</span>
+                  <button type="button" onclick="resetTau()" class="text-[12px] text-muted underline underline-offset-4 hover:text-cobalt transition-colors">
+                    Về mặc định
+                  </button>
+                </div>
+              </div>
+              <input type="range" id="tauSlider" min="0.10" max="0.95" step="0.01" value="0.74" class="w-full" oninput="syncTauLabel(this.value)" />
+              <div class="mt-2 flex justify-between text-[12px] font-mono text-muted">
+                <span>0.10 (Ưu tiên Recall)</span>
+                <span>0.74 (Tối ưu Val)</span>
+                <span>0.95 (Ưu tiên Precision)</span>
+              </div>
+              <p class="mt-3 text-[13px] text-muted leading-relaxed">
+                Chú thích: Ứng viên chỉ được xếp vào nhóm trùng khớp khi xác suất dự đoán từ LightGBM lớn hơn hoặc bằng ngưỡng &tau; và không phát sinh mâu thuẫn thuộc tính cứng (dung lượng, khối lượng, thể tích, đóng gói, tier hoặc mã model).
+              </p>
+            </div>
+
+            <div class="flex flex-wrap items-center gap-3 pt-2">
+              <button type="button" onclick="runSearch()" id="btnSearch" class="flex-1 min-w-[200px] inline-flex items-center justify-center gap-2.5 bg-cobalt hover:bg-cobalt-dark text-white text-[15px] font-semibold py-3.5 px-6 transition-all active:scale-[0.99]">
+                <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                  <circle cx="11" cy="11" r="8"></circle>
+                  <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+                </svg>
+                <span id="btnSearchText">Chạy đối sánh đa phương thức</span>
+              </button>
+              <button type="button" onclick="resetQuery()" class="px-5 py-3.5 border border-line hover:border-ink text-[15px] font-medium text-ink transition-colors">
+                Đặt lại
+              </button>
+            </div>
+          </div>
+
+          <!-- Extracted Attributes Panel -->
+          <div class="lg:col-span-4 bg-white border border-line p-6 md:p-8 flex flex-col">
+            <div class="flex items-center justify-between pb-5 border-b border-line">
+              <h3 class="font-display font-bold text-lg text-ink">Thuộc tính trích xuất</h3>
+              <span id="latencyReadout" class="font-mono text-[13px] text-muted hidden"></span>
+            </div>
+            <div id="attrBox" class="flex-1 flex flex-col justify-center py-6">
+              <p class="text-[15px] text-muted">
+                Sau khi chạy đối sánh, các thông số chuẩn hóa (dung lượng, khối lượng, thể tích, đóng gói, phiên bản và mã SKU) sẽ hiển thị tại đây.
+              </p>
+            </div>
+          </div>
+        </div>
+
+        <!-- Results Grid (flat lists, hairline rows, zero nested cards) -->
+        <div class="grid grid-cols-1 lg:grid-cols-12 gap-8">
+          <div class="lg:col-span-6">
+            <div class="flex items-baseline justify-between border-b-2 border-ink pb-3 mb-4">
+              <h3 class="font-display font-bold text-lg text-ink">Sản phẩm trùng khớp</h3>
+              <span id="matchCount" class="font-mono text-[14px] font-semibold text-emerald-700">0</span>
+            </div>
+            <div id="matchList" class="divide-y divide-line border-b border-line">
+              <p class="text-[15px] text-muted py-10">Chưa có kết quả. Hãy nạp dữ liệu và chạy đối sánh.</p>
+            </div>
+          </div>
+
+          <div class="lg:col-span-6">
+            <div class="flex items-baseline justify-between border-b-2 border-line pb-3 mb-4">
+              <h3 class="font-display font-bold text-lg text-ink">Ứng viên gần giống bị loại</h3>
+              <span id="rejectCount" class="font-mono text-[14px] font-semibold text-red-600">0</span>
+            </div>
+            <div id="rejectList" class="divide-y divide-line border-b border-line">
+              <p class="text-[15px] text-muted py-10">Các cặp mâu thuẫn thuộc tính hoặc dưới ngưỡng &tau; sẽ liệt kê tại đây.</p>
+            </div>
+          </div>
+        </div>
+
+        <!-- Local SQLite FTS5 Query Augmentation -->
+        <div id="dbRelatedWrap" class="hidden mt-12">
+          <div class="flex items-baseline justify-between border-b-2 border-line pb-3 mb-4">
+            <h3 class="font-display font-bold text-lg text-ink">Mở rộng từ cơ sở dữ liệu cục bộ (SQLite FTS5)</h3>
+            <span id="dbRelatedCount" class="font-mono text-[14px] text-cobalt font-semibold">0</span>
+          </div>
+          <div id="dbRelatedList" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4"></div>
+        </div>
+      </div>
+
+      <!-- TAB 2: BATCH PREDICT -->
+      <div id="tab-batch" class="tab-panel">
+        <div class="grid grid-cols-1 lg:grid-cols-12 gap-8">
+          <div class="lg:col-span-8 bg-white border border-line p-6 md:p-10">
+            <h3 class="font-display font-bold text-xl text-ink">Xuất kết quả hàng loạt</h3>
+            <p class="mt-2 text-[15px] text-muted max-w-2xl">
+              Tải lên tệp <code class="font-mono text-[13px] bg-slate-100 px-1.5 py-0.5">.csv</code> hoặc <code class="font-mono text-[13px] bg-slate-100 px-1.5 py-0.5">.parquet</code>. Hệ thống thực thi toàn bộ pipeline 5 tầng và tự động tải về tệp <code class="font-mono text-[13px] bg-slate-100 px-1.5 py-0.5">submission.csv</code> theo định dạng <code class="font-mono text-[13px]">posting_id,matches</code>.
+            </p>
+
+            <div id="batchDropzone" class="mt-8 border border-dashed border-slate-300 bg-paper p-12 text-center cursor-pointer transition-colors hover:border-cobalt">
+              <svg class="w-7 h-7 text-slate-500 mx-auto mb-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+                <polyline points="17 8 12 3 7 8"></polyline>
+                <line x1="12" y1="3" x2="12" y2="15"></line>
+              </svg>
+              <p id="batchFileName" class="text-[15px] font-medium text-ink">Kéo thả hoặc nhấn để chọn tệp dataset</p>
+              <p class="text-[13px] text-muted mt-1">Chấp nhận định dạng .csv hoặc .parquet</p>
+              <input type="file" id="batchFileInput" accept=".csv,.parquet" class="hidden" onchange="onBatchFileSelect(event)" />
+            </div>
+
+            <div class="mt-6 flex flex-wrap items-center justify-between gap-4">
+              <div class="flex items-center gap-3">
+                <label for="batchTau" class="text-[14px] text-ink">Ghi đè ngưỡng &tau;:</label>
+                <input type="number" id="batchTau" step="0.01" min="0.1" max="0.95" placeholder="0.74" class="w-24 border border-line bg-paper px-3 py-2 text-[14px] font-mono outline-none focus:border-cobalt" />
+              </div>
+              <button type="button" onclick="runBatchPredict()" id="btnBatchRun" class="px-6 py-3 bg-cobalt hover:bg-cobalt-dark text-white text-[15px] font-semibold transition-colors active:scale-[0.98]">
+                Chạy và tải submission.csv
+              </button>
+            </div>
+            <p id="batchStatus" class="hidden mt-5 text-[14px] text-muted border-t border-line pt-4"></p>
+          </div>
+
+          <aside class="lg:col-span-4 border-t-2 border-ink pt-6 lg:border-t-0 lg:border-l lg:border-line lg:pl-8">
+            <h4 class="font-display font-bold text-base text-ink mb-4">Cấu trúc tệp khuyến nghị</h4>
+            <dl class="space-y-4 text-[14px]">
+              <div>
+                <dt class="font-mono font-semibold text-ink">posting_id</dt>
+                <dd class="text-muted mt-0.5">Mã định danh duy nhất cho mỗi dòng (tự sinh nếu thiếu).</dd>
+              </div>
+              <div>
+                <dt class="font-mono font-semibold text-ink">title</dt>
+                <dd class="text-muted mt-0.5">Tiêu đề sản phẩm (có dấu hoặc không dấu; chấp nhận rỗng).</dd>
+              </div>
+              <div>
+                <dt class="font-mono font-semibold text-ink">image</dt>
+                <dd class="text-muted mt-0.5">Tên tệp ảnh nằm trong thư mục ảnh cấu hình trên máy chủ (ảnh thiếu sẽ tự bỏ qua).</dd>
+              </div>
+            </dl>
+          </aside>
+        </div>
+      </div>
+
+      <!-- TAB 3: SYSTEM STATUS -->
+      <div id="tab-system" class="tab-panel">
+        <div id="statCards" class="grid grid-cols-2 lg:grid-cols-12 gap-5 mb-10"></div>
+        <div class="grid grid-cols-1 lg:grid-cols-12 gap-8">
+          <div class="lg:col-span-6 bg-white border border-line p-8">
+            <h3 class="font-display font-bold text-lg text-ink mb-5">Cấu hình mô hình đang nạp</h3>
+            <dl id="modelInfo" class="divide-y divide-line text-[14px]">
+              <div class="py-3 text-muted">Đang chờ kết nối API...</div>
+            </dl>
+          </div>
+          <div class="lg:col-span-6 bg-white border border-line p-8">
+            <h3 class="font-display font-bold text-lg text-ink mb-5">Tài nguyên dữ liệu cục bộ</h3>
+            <div id="datasetInfo" class="text-[14px] text-muted">Đang chờ kết nối API...</div>
+          </div>
+        </div>
+
+        <!-- Local DB Search, Security Key & Query History -->
+        <div class="grid grid-cols-1 lg:grid-cols-12 gap-8 mt-8">
+          <div class="lg:col-span-5 bg-white border border-line p-8">
+            <h3 class="font-display font-bold text-lg text-ink mb-4">Bảo mật &amp; Tra cứu nhanh FTS5</h3>
+            <div class="mb-6 pb-6 border-b border-line">
+              <label for="apiKeyInput" class="block text-[13px] text-muted mb-1.5">X-API-Key (chỉ cần nếu bật <code class="font-mono text-[12px]">PRODUCTMATCH_API_KEY</code>)</label>
+              <div class="flex gap-2">
+                <input id="apiKeyInput" type="password" placeholder="Để trống nếu chạy local mở" class="flex-1 border border-line bg-paper px-3 py-2 text-[14px] font-mono outline-none focus:border-cobalt" />
+                <button type="button" onclick="saveApiKey()" class="px-4 py-2 bg-ink text-white text-[13px] font-medium hover:bg-cobalt transition-colors">Lưu</button>
+              </div>
+              <p id="authStateText" class="text-[12px] text-muted mt-2"></p>
+            </div>
+            <div>
+              <label for="ftsQueryInput" class="block text-[13px] text-muted mb-1.5">Tìm SKU / từ khóa trong SQLite cục bộ</label>
+              <div class="flex gap-2">
+                <input id="ftsQueryInput" type="text" placeholder="Ví dụ: iphone 8 64gb" class="flex-1 border border-line bg-paper px-3 py-2 text-[14px] outline-none focus:border-cobalt" />
+                <button type="button" onclick="runCatalogSearch()" class="px-4 py-2 bg-cobalt text-white text-[13px] font-medium hover:bg-cobalt-dark transition-colors">Tìm</button>
+              </div>
+              <div id="ftsResults" class="mt-4 divide-y divide-line text-[13px]"></div>
+            </div>
+          </div>
+
+          <div class="lg:col-span-7 bg-white border border-line p-8">
+            <div class="flex items-center justify-between mb-4">
+              <h3 class="font-display font-bold text-lg text-ink">Lịch sử truy vấn gần đây</h3>
+              <button type="button" onclick="loadHistory()" class="text-[13px] text-cobalt hover:underline">Làm mới</button>
+            </div>
+            <div id="historyList" class="divide-y divide-line text-[13px] text-muted">Chưa có lịch sử.</div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="border-t border-line bg-white mt-12">
+    <div class="max-w-[1320px] mx-auto px-6 md:px-10 py-10 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 text-[13px] text-muted">
+      <div class="font-display font-semibold text-ink">ProductMatch</div>
+      <div class="font-mono">Attribute-Aware Multimodal Entity Resolution &middot; HutechHack</div>
+    </div>
+  </footer>
+
+  <!-- Toast Notification -->
+  <div id="toast" role="status" class="fixed bottom-6 right-6 z-50 hidden max-w-sm px-5 py-3.5 text-[14px] font-medium shadow-lg border transition-all"></div>
+
+  <script>
+    // Support hosted Netlify frontend (?api=https://...), file:// preview, and local http:// serving
+    const _apiParam = new URLSearchParams(window.location.search).get('api');
+    if (_apiParam) {
+      localStorage.setItem('pm_api_base', _apiParam.replace(/\/+$/, ''));
+    }
+    const _savedApi = localStorage.getItem('pm_api_base') || '';
+    const API_BASE = _savedApi || (window.location.protocol === 'file:' ? 'http://127.0.0.1:8000' : '');
+    let defaultTau = 0.74;
+    let toastTimer = null;
+
+    function apiUrl(path) {
+      return `${API_BASE}${path}`;
+    }
+
+    function authHeaders() {
+      const k = sessionStorage.getItem('pm_api_key') || '';
+      return k ? { 'X-API-Key': k } : {};
+    }
+
+    function saveApiKey() {
+      const val = document.getElementById('apiKeyInput').value.trim();
+      if (val) sessionStorage.setItem('pm_api_key', val);
+      else sessionStorage.removeItem('pm_api_key');
+      showToast(val ? 'Đã lưu API Key cho phiên hiện tại.' : 'Đã xóa API Key.');
+      loadHistory();
+    }
+
+    function showToast(msg, isError = false) {
+      const el = document.getElementById('toast');
+      el.textContent = msg;
+      el.className = `fixed bottom-6 right-6 z-50 max-w-sm px-5 py-3.5 text-[14px] font-medium shadow-lg border ${
+        isError ? 'bg-red-600 text-white border-red-700' : 'bg-ink text-white border-ink'
+      }`;
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => el.classList.add('hidden'), 4000);
+    }
+
+    function escapeHtml(str) {
+      return String(str ?? '').replace(/[&<>"']/g, c => ({
+        '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+      }[c]));
+    }
+
+    // Scroll reveal via IntersectionObserver
+    const observer = new IntersectionObserver((entries) => {
+      entries.forEach(entry => {
+        if (entry.isIntersecting) {
+          entry.target.classList.add('visible');
+          observer.unobserve(entry.target);
+        }
+      });
+    }, { threshold: 0.1 });
+    document.querySelectorAll('.reveal').forEach(el => observer.observe(el));
+
+    // Tabs
+    document.querySelectorAll('.tab-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const target = btn.dataset.tab;
+        document.querySelectorAll('.tab-btn').forEach(b => {
+          const active = b.dataset.tab === target;
+          b.className = `tab-btn whitespace-nowrap pb-2 text-[15px] border-b-2 transition-colors ${
+            active ? 'font-semibold border-cobalt text-ink' : 'font-medium border-transparent text-muted hover:text-ink'
+          }`;
+        });
+        document.querySelectorAll('.tab-panel').forEach(p => {
+          p.classList.toggle('active', p.id === `tab-${target}`);
+        });
+        if (target === 'system') loadSystemStatus();
+      });
+    });
+
+    // Dropzones
+    function wireDropzone(zoneId, inputId, onFile) {
+      const zone = document.getElementById(zoneId);
+      const input = document.getElementById(inputId);
+      zone.addEventListener('click', (e) => {
+        if (e.target.closest('#btnClearImg')) return;
+        input.click();
+      });
+      zone.addEventListener('dragover', (e) => { e.preventDefault(); zone.classList.add('dropzone-active'); });
+      zone.addEventListener('dragleave', () => zone.classList.remove('dropzone-active'));
+      zone.addEventListener('drop', (e) => {
+        e.preventDefault();
+        zone.classList.remove('dropzone-active');
+        if (e.dataTransfer.files.length) {
+          input.files = e.dataTransfer.files;
+          onFile(e.dataTransfer.files[0]);
+        }
+      });
+    }
+
+    wireDropzone('dropzone', 'fileInput', showImageFile);
+    wireDropzone('batchDropzone', 'batchFileInput', (f) => {
+      document.getElementById('batchFileName').textContent = `${f.name} (${(f.size / 1024).toFixed(1)} KB)`;
+    });
+
+    function showImageFile(file) {
+      document.getElementById('sampleImgName').value = '';
+      const img = document.getElementById('previewImg');
+      img.src = URL.createObjectURL(file);
+      img.classList.remove('hidden');
+      document.getElementById('dropHint').classList.add('hidden');
+      document.getElementById('btnClearImg').classList.remove('hidden');
+    }
+
+    function previewUpload(e) {
+      if (e.target.files[0]) showImageFile(e.target.files[0]);
+    }
+
+    function clearImage(e) {
+      if (e) e.stopPropagation();
+      document.getElementById('fileInput').value = '';
+      document.getElementById('sampleImgName').value = '';
+      document.getElementById('previewImg').classList.add('hidden');
+      document.getElementById('dropHint').classList.remove('hidden');
+      document.getElementById('btnClearImg').classList.add('hidden');
+    }
+
+    function syncTauLabel(val) {
+      const n = Number(val);
+      document.getElementById('tauLabel').textContent = n.toFixed(2);
+      const hint = document.getElementById('tauHintText');
+      if (n < 0.5) {
+        hint.textContent = 'Mở rộng — ưu tiên Recall';
+        hint.className = 'font-normal text-amber-700 ml-1.5';
+      } else if (n < 0.8) {
+        hint.textContent = 'Cân bằng — khuyến nghị';
+        hint.className = 'font-normal text-cobalt ml-1.5';
+      } else {
+        hint.textContent = 'Khắt khe — ưu tiên Precision';
+        hint.className = 'font-normal text-ink ml-1.5';
+      }
+    }
+
+    function resetTau() {
+      document.getElementById('tauSlider').value = defaultTau;
+      syncTauLabel(defaultTau);
+    }
+
+    function resetQuery() {
+      clearImage();
+      document.getElementById('titleInput').value = '';
+      document.getElementById('chkNoImg').checked = false;
+      document.getElementById('chkNoTxt').checked = false;
+      resetTau();
+    }
+
+    function renderSkeletons(containerId, n = 3) {
+      document.getElementById(containerId).innerHTML = Array.from({ length: n }).map(() => `
+        <div class="py-5 flex gap-4">
+          <div class="w-16 h-16 skeleton shrink-0"></div>
+          <div class="flex-1 space-y-2.5 py-1">
+            <div class="h-3 w-28 skeleton"></div>
+            <div class="h-4 w-5/6 skeleton"></div>
+            <div class="h-1.5 w-full skeleton"></div>
+          </div>
+        </div>
+      `).join('');
+    }
+
+    function setApiConnectionState(connected, statusObj = null) {
+      const dot = document.getElementById('navStatusDot');
+      const txt = document.getElementById('navStatusText');
+      const banner = document.getElementById('apiOfflineBanner');
+      if (connected && statusObj) {
+        dot.className = 'w-2 h-2 bg-emerald-600';
+        txt.textContent = `API sẵn sàng · ${statusObj.gallery_size.toLocaleString()} SP`;
+        banner.classList.add('hidden');
+      } else {
+        dot.className = 'w-2 h-2 bg-red-600';
+        txt.textContent = 'Mất kết nối API';
+        document.getElementById('offlineTargetUrl').textContent = apiUrl('/api/status');
+        banner.classList.remove('hidden');
+      }
+    }
+
+    async function loadSystemStatus(manualRetry = false) {
+      try {
+        const res = await fetch(apiUrl('/api/status'));
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const s = await res.json();
+        defaultTau = s.best_tau ?? 0.74;
+        document.getElementById('heroF1').textContent = s.val_f1_clean ?? '0.8837';
+        document.getElementById('heroTau').textContent = defaultTau;
+        document.getElementById('tauSlider').value = defaultTau;
+        syncTauLabel(defaultTau);
+        setApiConnectionState(true, s);
+        if (manualRetry) showToast('Đã kết nối lại với máy chủ API.');
+
+        document.getElementById('statCards').innerHTML = [
+          ['Gallery Index', s.gallery_size.toLocaleString(), 'bản ghi đã đồng bộ', 'lg:col-span-3'],
+          ['Validation F1', s.val_f1_clean ?? 'N/A', 'tập kiểm thử sạch', 'lg:col-span-3'],
+          ['Ngưỡng tối ưu', defaultTau, 'giá trị tau mặc định', 'lg:col-span-3'],
+          ['Embedding Dim', s.emb_dim ?? 'N/A', `ảnh ${s.img_size}×${s.img_size}px`, 'lg:col-span-3'],
+        ].map(([k, v, sub, span]) => `
+          <div class="${span} bg-white border border-line p-6">
+            <p class="text-[13px] text-muted">${k}</p>
+            <p class="font-mono text-3xl font-semibold text-ink mt-2">${escapeHtml(v)}</p>
+            <p class="text-[13px] text-muted mt-1">${escapeHtml(sub)}</p>
+          </div>
+        `).join('');
+
+        document.getElementById('modelInfo').innerHTML = [
+          ['Image Encoder', s.img_model_name],
+          ['Text Encoder', s.txt_model_name],
+          ['Thiết bị suy luận', s.device.toUpperCase()],
+          ['Thư mục mô hình', s.art_dir],
+          ['Thư mục ảnh', s.img_dir],
+        ].map(([k, v]) => `
+          <div class="py-3 flex justify-between gap-4">
+            <dt class="text-muted shrink-0">${escapeHtml(k)}</dt>
+            <dd class="font-mono text-[13px] text-ink text-right break-all">${escapeHtml(v)}</dd>
+          </div>
+        `).join('');
+
+        const procRows = (s.processed_files || []).map(f => `
+          <div class="flex items-center justify-between py-2.5 border-b border-line last:border-0">
+            <span class="font-mono text-[13px] text-ink">${escapeHtml(f.name)}</span>
+            <span class="font-mono text-[13px] text-muted">${f.size_mb} MB</span>
+          </div>
+        `).join('') || '<p class="text-muted py-2">Chưa có tệp trong data/processed/</p>';
+
+        const rawList = (s.raw_datasets || []).map(d =>
+          `<div class="font-mono text-[13px] text-ink py-1">${escapeHtml(d)}</div>`
+        ).join('') || '<div class="text-muted">Trống</div>';
+
+        document.getElementById('datasetInfo').innerHTML = `
+          <div class="mb-6">
+            <p class="text-[13px] font-medium text-muted mb-2">Dữ liệu đã chuẩn hóa (data/processed/)</p>
+            <div class="border-t border-line">${procRows}</div>
+          </div>
+          <div>
+            <p class="text-[13px] font-medium text-muted mb-2">Thư mục dữ liệu gốc (data/raw/)</p>
+            <div class="border-t border-line pt-2">${rawList}</div>
+          </div>
+        `;
+        const dbTotal = s.db_stats ? s.db_stats.total_products.toLocaleString() : '0';
+        document.getElementById('authStateText').textContent = s.auth_enabled
+          ? `Xác thực X-API-Key đang BẬT · SQLite FTS5: ${dbTotal} sản phẩm.`
+          : `Chế độ local mở (không yêu cầu API Key) · SQLite FTS5: ${dbTotal} sản phẩm.`;
+        document.getElementById('apiKeyInput').value = sessionStorage.getItem('pm_api_key') || '';
+        loadHistory();
+      } catch (err) {
+        setApiConnectionState(false);
+        if (manualRetry) showToast('Vẫn chưa kết nối được API. Kiểm tra ./start.sh.', true);
+      }
+    }
+
+    async function loadRandomSample() {
+      const btn = document.getElementById('btnRandom');
+      btn.disabled = true;
+      try {
+        const res = await fetch(apiUrl('/api/random-sample'));
+        if (!res.ok) throw new Error('Không lấy được mẫu ngẫu nhiên.');
+        const data = await res.json();
+        document.getElementById('titleInput').value = data.title;
+        document.getElementById('sampleImgName').value = data.image;
+        document.getElementById('fileInput').value = '';
+        if (data.image) {
+          const img = document.getElementById('previewImg');
+          img.src = apiUrl(`/images/${encodeURIComponent(data.image)}`);
+          img.classList.remove('hidden');
+          document.getElementById('dropHint').classList.add('hidden');
+          document.getElementById('btnClearImg').classList.remove('hidden');
+        }
+        await runSearch();
+      } catch (err) {
+        showToast('Mất kết nối API. Hãy chạy ./start.sh trước.', true);
+        setApiConnectionState(false);
+      } finally {
+        btn.disabled = false;
+      }
+    }
+
+    async function runSearch() {
+      const btn = document.getElementById('btnSearch');
+      const txt = document.getElementById('btnSearchText');
+      btn.disabled = true;
+      txt.textContent = 'Đang đối sánh...';
+      renderSkeletons('matchList', 3);
+      renderSkeletons('rejectList', 2);
+
+      const fd = new FormData();
+      fd.append('title', document.getElementById('titleInput').value);
+      fd.append('sample_image_name', document.getElementById('sampleImgName').value);
+      fd.append('disable_image', document.getElementById('chkNoImg').checked);
+      fd.append('disable_text', document.getElementById('chkNoTxt').checked);
+      fd.append('tau', document.getElementById('tauSlider').value);
+      const file = document.getElementById('fileInput').files[0];
+      if (file) fd.append('file', file);
+
+      try {
+        const res = await fetch(apiUrl('/api/search'), { method: 'POST', headers: authHeaders(), body: fd });
+        const out = await res.json();
+        if (!res.ok) throw new Error(out.detail || 'Lỗi khi chạy đối sánh.');
+        renderResult(out);
+      } catch (err) {
+        const msg = err.message === 'Failed to fetch'
+          ? 'Mất kết nối API. Hãy khởi chạy ./start.sh rồi thử lại.'
+          : err.message;
+        showToast(msg, true);
+        if (err.message === 'Failed to fetch') setApiConnectionState(false);
+        document.getElementById('matchList').innerHTML = `<p class="text-[15px] text-muted py-10">${escapeHtml(msg)}</p>`;
+        document.getElementById('rejectList').innerHTML = '';
+      } finally {
+        btn.disabled = false;
+        txt.textContent = 'Chạy đối sánh đa phương thức';
+      }
+    }
+
+    function attrRow(label, val, unit = '') {
+      const present = val !== null && val !== undefined && val !== '';
+      return `
+        <div class="flex items-center justify-between py-2.5 border-b border-line text-[14px]">
+          <span class="text-muted">${label}</span>
+          <span class="font-mono font-medium ${present ? 'text-ink' : 'text-slate-300'}">${present ? `${escapeHtml(val)}${unit ? ' ' + unit : ''}` : '--'}</span>
+        </div>
+      `;
+    }
+
+    function renderResult(out) {
+      const a = out.query_attributes;
+      const lat = document.getElementById('latencyReadout');
+      if (out.latency_ms !== undefined) {
+        lat.textContent = `${out.latency_ms} ms`;
+        lat.classList.remove('hidden');
+      }
+
+      document.getElementById('attrBox').innerHTML = `
+        <div class="flex justify-between text-[13px] font-mono text-muted pb-3 mb-1 border-b border-line">
+          <span>Ảnh: <strong class="text-ink">${out.modalities.has_image ? 'Bật' : 'Tắt'}</strong></span>
+          <span>Text: <strong class="text-ink">${out.modalities.has_text ? 'Bật' : 'Tắt'}</strong></span>
+          <span>&tau;: <strong class="text-cobalt">${out.tau_used}</strong></span>
+        </div>
+        ${attrRow('Dung lượng', a.storage_gb, 'GB')}
+        ${attrRow('Khối lượng', a.weight_g, 'g')}
+        ${attrRow('Thể tích', a.volume_ml, 'ml')}
+        ${attrRow('Đóng gói', a.pack_count)}
+        ${attrRow('Phiên bản (tiers)', a.tiers.length ? a.tiers.join(', ') : null)}
+        <div class="flex items-start justify-between gap-4 py-2.5 text-[14px]">
+          <span class="text-muted shrink-0">Mã SKU / Model</span>
+          <span class="font-mono font-medium text-right ${a.model_codes.length ? 'text-cobalt' : 'text-slate-300'}">${a.model_codes.length ? escapeHtml(a.model_codes.join(', ')) : '--'}</span>
+        </div>
+      `;
+
+      document.getElementById('matchCount').textContent = out.matches.length;
+      document.getElementById('rejectCount').textContent = out.rejected_hard_negatives.length;
+
+      document.getElementById('matchList').innerHTML = out.matches.map(rowTemplate).join('')
+        || '<p class="text-[15px] text-muted py-10">Không có sản phẩm nào đạt ngưỡng &tau; hiện tại. Thử giảm nhẹ &tau;.</p>';
+      document.getElementById('rejectList').innerHTML = out.rejected_hard_negatives.map(rowTemplate).join('')
+        || '<p class="text-[15px] text-muted py-10">Không có ứng viên mâu thuẫn thuộc tính gần ngưỡng.</p>';
+
+      const related = out.db_related || [];
+      const wrap = document.getElementById('dbRelatedWrap');
+      if (related.length) {
+        wrap.classList.remove('hidden');
+        document.getElementById('dbRelatedCount').textContent = related.length;
+        document.getElementById('dbRelatedList').innerHTML = related.map(r => `
+          <div class="bg-white border border-line p-4">
+            <div class="flex justify-between gap-2 text-[11px] font-mono text-muted mb-1">
+              <span>${escapeHtml(r.source)}</span>
+              <span>${escapeHtml(r.posting_id)}</span>
+            </div>
+            <p class="text-[14px] font-medium text-ink leading-snug">${escapeHtml(r.title)}</p>
+          </div>
+        `).join('');
+      } else {
+        wrap.classList.add('hidden');
+      }
+    }
+
+    async function runCatalogSearch() {
+      const q = document.getElementById('ftsQueryInput').value.trim();
+      if (q.length < 2) { showToast('Nhập ít nhất 2 ký tự để tìm.', true); return; }
+      try {
+        const res = await fetch(apiUrl(`/api/catalog-search?q=${encodeURIComponent(q)}&limit=8`), { headers: authHeaders() });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || 'Lỗi truy vấn DB.');
+        document.getElementById('ftsResults').innerHTML = (data.results || []).map(r => `
+          <div class="py-2.5 flex justify-between gap-3">
+            <div class="min-w-0">
+              <div class="font-medium text-ink truncate">${escapeHtml(r.title)}</div>
+              <div class="font-mono text-[11px] text-muted">${escapeHtml(r.source)} · ${escapeHtml(r.posting_id)}</div>
+            </div>
+          </div>
+        `).join('') || '<p class="text-muted py-2">Không tìm thấy bản ghi khớp.</p>';
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    }
+
+    async function loadHistory() {
+      try {
+        const res = await fetch(apiUrl('/api/history?limit=10'), { headers: authHeaders() });
+        if (!res.ok) return;
+        const data = await res.json();
+        document.getElementById('historyList').innerHTML = (data.items || []).map(h => `
+          <div class="py-2.5 flex flex-wrap items-center justify-between gap-2">
+            <span class="text-ink truncate max-w-[60%]">${escapeHtml(h.title || '[Chỉ có ảnh]')}</span>
+            <span class="font-mono text-[12px] text-muted">&tau;=${h.tau_used} · match ${h.match_count} · ${h.latency_ms}ms</span>
+          </div>
+        `).join('') || '<p class="py-3 text-muted">Chưa có truy vấn nào được ghi lại.</p>';
+      } catch (_) {}
+    }
+
+    function rowTemplate(item) {
+      const isMatch = item.decision === 'MATCH';
+      const pct = Math.max(0, Math.min(100, item.match_prob * 100));
+      const label = isMatch
+        ? `MATCH · ${pct.toFixed(1)}%`
+        : `${item.decision === 'REJECTED_CONFLICT' ? 'XUNG ĐỘT THUỘC TÍNH' : 'DƯỚI NGƯỠNG'} · ${pct.toFixed(1)}%`;
+      const grp = item.label_group !== null && item.label_group !== undefined
+        ? `<span class="font-mono text-[12px] text-muted">Group ${escapeHtml(item.label_group)}</span>`
+        : '';
+
+      return `
+        <article class="result-row py-5 px-2 flex gap-4 items-start">
+          <img src="${apiUrl('/images/' + encodeURIComponent(item.image))}" onerror="this.style.display='none'" class="w-16 h-16 object-cover border border-line bg-white shrink-0" alt="" />
+          <div class="min-w-0 flex-1">
+            <div class="flex flex-wrap items-center justify-between gap-2 mb-1">
+              <span class="font-mono text-[12px] font-semibold ${isMatch ? 'text-emerald-700' : 'text-red-600'}">${escapeHtml(label)}</span>
+              ${grp}
+            </div>
+            <p class="text-[15px] font-medium text-ink leading-snug mb-2.5">${escapeHtml(item.title)}</p>
+            <div class="w-full h-1 bg-slate-200 overflow-hidden mb-2.5">
+              <div class="prob-fill h-full ${isMatch ? 'bg-emerald-600' : 'bg-red-600'}" style="width:${pct.toFixed(1)}%"></div>
+            </div>
+            <div class="flex flex-wrap gap-x-4 gap-y-1 text-[12px] font-mono text-muted">
+              <span>Img <strong class="text-ink">${item.s_img ?? '--'}</strong></span>
+              <span>Txt <strong class="text-ink">${item.s_txt ?? '--'}</strong></span>
+              <span>TF-IDF <strong class="text-ink">${item.s_tfidf ?? '--'}</strong></span>
+              <span>Match <strong class="text-emerald-700">${item.num_match}</strong></span>
+              <span>Conflict <strong class="${item.num_conflict > 0 ? 'text-red-600' : 'text-ink'}">${item.num_conflict}</strong></span>
+            </div>
+          </div>
+        </article>
+      `;
+    }
+
+    function onBatchFileSelect(e) {
+      const f = e.target.files[0];
+      if (f) document.getElementById('batchFileName').textContent = `${f.name} (${(f.size / 1024).toFixed(1)} KB)`;
+    }
+
+    async function runBatchPredict() {
+      const file = document.getElementById('batchFileInput').files[0];
+      if (!file) {
+        showToast('Vui lòng chọn tệp .csv hoặc .parquet trước.', true);
+        return;
+      }
+      const btn = document.getElementById('btnBatchRun');
+      const status = document.getElementById('batchStatus');
+      btn.disabled = true;
+      btn.textContent = 'Đang xử lý...';
+      status.classList.remove('hidden');
+      status.textContent = `Đang chạy pipeline 5 tầng trên ${file.name}...`;
+
+      const fd = new FormData();
+      fd.append('file', file);
+      const tau = document.getElementById('batchTau').value;
+      if (tau) fd.append('tau', tau);
+
+      try {
+        const res = await fetch(apiUrl('/api/batch-predict'), { method: 'POST', headers: authHeaders(), body: fd });
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({}));
+          throw new Error(err.detail || 'Xử lý hàng loạt thất bại.');
+        }
+        const blob = await res.blob();
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = 'submission.csv';
+        a.click();
+        URL.revokeObjectURL(url);
+        status.textContent = `Hoàn tất. Đã tải xuống submission.csv (${(blob.size / 1024).toFixed(1)} KB).`;
+        showToast('Đã xuất submission.csv thành công.');
+      } catch (err) {
+        const msg = err.message === 'Failed to fetch' ? 'Mất kết nối API. Hãy chạy ./start.sh trước.' : err.message;
+        status.textContent = msg;
+        showToast(msg, true);
+        if (err.message === 'Failed to fetch') setApiConnectionState(false);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = 'Chạy và tải submission.csv';
+      }
+    }
+
+    syncTauLabel(defaultTau);
+    loadSystemStatus();
+  </script>
+</body>
+</html>
