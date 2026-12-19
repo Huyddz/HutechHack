@@ -529,12 +529,139 @@ def rowwise_f1_from_graph(df_pairs: pd.DataFrame, probs: np.ndarray, sub_df: pd.
     return {"rowwise_f1": round(float(np.mean(f1s)), 4), "precision": round(prec, 4), "recall": round(rec, 4)}
 
 
+def _auto_find(name: str, root: str = "/kaggle/input") -> str:
+    root_p = Path(root)
+    if not root_p.exists():
+        return ""
+    matches = sorted(root_p.rglob(name))
+    return str(matches[0]) if matches else ""
+
+
+def _best_tau_bin(y_true: np.ndarray, scores: np.ndarray) -> tuple[float, dict]:
+    best_tau, best_f1 = 0.5, -1.0
+    for tau in np.linspace(0.20, 0.90, 71):
+        pred = (scores >= tau).astype(int)
+        f1 = f1_score(y_true, pred, zero_division=0)
+        if f1 > best_f1:
+            best_f1, best_tau = float(f1), float(tau)
+    pred_b = (scores >= best_tau).astype(int)
+    return float(best_tau), {
+        "precision": round(float(precision_score(y_true, pred_b, zero_division=0)), 4),
+        "recall": round(float(recall_score(y_true, pred_b, zero_division=0)), 4),
+        "f1": round(float(best_f1), 4),
+        "roc_auc": round(float(roc_auc_score(y_true, scores)), 4),
+        "pr_auc": round(float(average_precision_score(y_true, scores)), 4),
+        "best_tau": round(best_tau, 3),
+    }
+
+
+def evaluate_abo_benchmark(abo_tr_path: str, abo_te_path: str, seed: int = 42) -> dict:
+    abo_feats = [
+        "s_img", "s_txt", "s_prod", "s_diff",
+        "phi_storage", "phi_weight", "phi_volume", "phi_pack",
+        "code_jacc", "tier_conflict", "code_conflict",
+        "num_match", "num_conflict", "is_img_missing", "is_txt_missing",
+    ]
+    abo_tr = pd.read_parquet(abo_tr_path)
+    abo_te = pd.read_parquet(abo_te_path)
+    y_te = abo_te["label"].to_numpy()
+    rng = np.random.default_rng(seed)
+    is_val = rng.random(len(abo_tr)) < 0.2
+    tr_sub, va_sub = abo_tr[~is_val].reset_index(drop=True), abo_tr[is_val].reset_index(drop=True)
+    y_va = va_sub["label"].to_numpy()
+
+    def _drop(df_in: pd.DataFrame, mode: str) -> pd.DataFrame:
+        o = df_in.copy()
+        if mode == "no_img":
+            o.loc[:, ["s_img", "s_prod", "s_diff"]] = np.nan
+            o.loc[:, "is_img_missing"] = 1
+        elif mode == "no_txt":
+            o.loc[:, ["s_txt", "s_prod", "s_diff"]] = np.nan
+            o.loc[:, "is_txt_missing"] = 1
+        return o
+
+    # C0: avg cosine
+    t0, _ = _best_tau_bin(y_va, (0.5 * (va_sub["s_img"] + va_sub["s_txt"])).to_numpy())
+    sc0 = (0.5 * (abo_te["s_img"] + abo_te["s_txt"])).to_numpy()
+    p0 = (sc0 >= t0).astype(int)
+    res = {
+        "C0_siglip2_avg_cosine": {
+            "precision": round(float(precision_score(y_te, p0, zero_division=0)), 4),
+            "recall": round(float(recall_score(y_te, p0, zero_division=0)), 4),
+            "f1": round(float(f1_score(y_te, p0, zero_division=0)), 4),
+            "roc_auc": round(float(roc_auc_score(y_te, sc0)), 4),
+            "pr_auc": round(float(average_precision_score(y_te, sc0)), 4),
+            "best_tau": round(t0, 3),
+        }
+    }
+
+    # C1: LightGBM standard
+    m1 = lgb.LGBMClassifier(n_estimators=500, learning_rate=0.05, num_leaves=31, random_state=seed, verbose=-1)
+    m1.fit(tr_sub[abo_feats], tr_sub["label"], eval_set=[(va_sub[abo_feats], y_va)], callbacks=[lgb.early_stopping(50, verbose=False)])
+    t1, _ = _best_tau_bin(y_va, m1.predict_proba(va_sub[abo_feats])[:, 1])
+    sc1 = m1.predict_proba(abo_te[abo_feats])[:, 1]
+    p1 = (sc1 >= t1).astype(int)
+    res["C1_lgbm_attrs_standard"] = {
+        "precision": round(float(precision_score(y_te, p1, zero_division=0)), 4),
+        "recall": round(float(recall_score(y_te, p1, zero_division=0)), 4),
+        "f1": round(float(f1_score(y_te, p1, zero_division=0)), 4),
+        "roc_auc": round(float(roc_auc_score(y_te, sc1)), 4),
+        "pr_auc": round(float(average_precision_score(y_te, sc1)), 4),
+        "best_tau": round(t1, 3),
+    }
+
+    # C2: AA-HNM + Modality Dropout + 2-round IHM
+    tr_adv = sample_aa_hnm(tr_sub, seed=seed)
+    rng2 = np.random.default_rng(seed)
+    r = rng2.random(len(tr_adv))
+    mi, mt = r < 0.15, (r >= 0.15) & (r < 0.30)
+    tr_adv.loc[mi, ["s_img", "s_prod", "s_diff"]] = np.nan; tr_adv.loc[mi, "is_img_missing"] = 1
+    tr_adv.loc[mt, ["s_txt", "s_prod", "s_diff"]] = np.nan; tr_adv.loc[mt, "is_txt_missing"] = 1
+    skf = StratifiedKFold(n_splits=3, shuffle=True, random_state=seed)
+    oof_p = np.zeros(len(tr_adv), dtype=np.float32)
+    for ti, vi in skf.split(tr_adv, tr_adv["label"]):
+        mtmp = lgb.LGBMClassifier(n_estimators=500, learning_rate=0.05, num_leaves=31, random_state=seed, verbose=-1)
+        mtmp.fit(tr_adv.iloc[ti][abo_feats], tr_adv.iloc[ti]["label"], sample_weight=tr_adv.iloc[ti]["sample_weight"])
+        oof_p[vi] = mtmp.predict_proba(tr_adv.iloc[vi][abo_feats])[:, 1]
+    tr_adv.loc[(tr_adv["label"] == 0) & (oof_p > 0.5), "sample_weight"] *= 2.0
+    m2 = lgb.LGBMClassifier(n_estimators=600, learning_rate=0.03, num_leaves=31, random_state=seed, verbose=-1)
+    m2.fit(tr_adv[abo_feats], tr_adv["label"], sample_weight=tr_adv["sample_weight"], eval_set=[(va_sub[abo_feats], y_va)], callbacks=[lgb.early_stopping(50, verbose=False)])
+    t2, _ = _best_tau_bin(y_va, m2.predict_proba(va_sub[abo_feats])[:, 1])
+    sc2 = m2.predict_proba(abo_te[abo_feats])[:, 1]
+    p2 = (sc2 >= t2).astype(int)
+    res["C2_lgbm_aahnm_dropout_ihm"] = {
+        "precision": round(float(precision_score(y_te, p2, zero_division=0)), 4),
+        "recall": round(float(recall_score(y_te, p2, zero_division=0)), 4),
+        "f1": round(float(f1_score(y_te, p2, zero_division=0)), 4),
+        "roc_auc": round(float(roc_auc_score(y_te, sc2)), 4),
+        "pr_auc": round(float(average_precision_score(y_te, sc2)), 4),
+        "best_tau": round(t2, 3),
+    }
+
+    robustness = {}
+    for mode in ("clean", "no_img", "no_txt"):
+        tm = _drop(abo_te, mode)
+        for lbl, mdl, tau in (("C1", m1, t1), ("C2", m2, t2)):
+            sc = mdl.predict_proba(tm[abo_feats])[:, 1]
+            robustness[f"{mode}__{lbl}"] = {
+                "f1": round(float(f1_score(y_te, (sc >= tau).astype(int), zero_division=0)), 4),
+                "roc_auc": round(float(roc_auc_score(y_te, sc)), 4),
+            }
+    hardness = {
+        h: {"count": int((abo_te["hardness"] == h).sum()), "acc": round(float((p2[(abo_te["hardness"] == h).to_numpy()] == y_te[(abo_te["hardness"] == h).to_numpy()]).mean()), 4)}
+        for h in sorted(abo_te["hardness"].unique())
+    }
+    return {"configs": res, "robustness": robustness, "hardness_C2": hardness}
+
+
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--shopee-csv", default="/kaggle/input/shopee-product-matching/train.csv")
-    ap.add_argument("--img-dir", default="/kaggle/input/shopee-product-matching/train_images")
+    ap.add_argument("--shopee-csv", default="")
+    ap.add_argument("--img-dir", default="")
     ap.add_argument("--pricerunner-parquet", default="")
-    ap.add_argument("--abo-dir", default="")
+    ap.add_argument("--abo-train-parquet", default="")
+    ap.add_argument("--abo-test-parquet", default="")
+    ap.add_argument("--promapen-test-parquet", default="")
     ap.add_argument("--out-dir", default="/kaggle/working/productmatch_deploy_v2")
     ap.add_argument("--img-model", default="convnext_small.fb_in22k_ft_in1k")
     ap.add_argument("--txt-model", default="intfloat/multilingual-e5-base")
@@ -548,6 +675,29 @@ def main():
     ap.add_argument("--txt-lr", type=float, default=5e-5)
     ap.add_argument("--seed", type=int, default=42)
     args = ap.parse_args()
+
+    # Auto-discover inputs under /kaggle/input/** when paths are omitted
+    if not args.shopee_csv:
+        args.shopee_csv = _auto_find("train.csv") or "/kaggle/input/shopee-product-matching/train.csv"
+    if not args.img_dir:
+        args.img_dir = str(Path(args.shopee_csv).parent / "train_images")
+    if not args.pricerunner_parquet:
+        args.pricerunner_parquet = _auto_find("pricerunner_folds.parquet")
+    if not args.abo_train_parquet:
+        args.abo_train_parquet = _auto_find("abo_train_pairs.parquet")
+    if not args.abo_test_parquet:
+        args.abo_test_parquet = _auto_find("abo_test_pairs.parquet")
+    if not args.promapen_test_parquet:
+        args.promapen_test_parquet = _auto_find("promapen_test_pairs.parquet")
+
+    print("Discovered inputs:", {
+        "shopee_csv": args.shopee_csv,
+        "img_dir": args.img_dir,
+        "pricerunner": args.pricerunner_parquet or "(none)",
+        "abo_train": args.abo_train_parquet or "(none)",
+        "abo_test": args.abo_test_parquet or "(none)",
+        "promapen_test": args.promapen_test_parquet or "(none)",
+    })
 
     seed_everything(args.seed)
     out_dir = Path(args.out_dir)
@@ -622,6 +772,19 @@ def main():
         p = reranker.predict_proba(te_m[FEATURE_COLS])[:, 1]
         report_metrics["test_fold4"][mode] = rowwise_f1_from_graph(te_m, p, te_sub, best_tau, prune_conflicts=True)
 
+    # 7. External dataset benchmarks (ABO-Matching + ProMaPen) if uploaded
+    if args.abo_train_parquet and args.abo_test_parquet and os.path.exists(args.abo_train_parquet) and os.path.exists(args.abo_test_parquet):
+        print("[Benchmark] Running ABO-Matching benchmark...")
+        report_metrics["abo_benchmark"] = evaluate_abo_benchmark(args.abo_train_parquet, args.abo_test_parquet, seed=args.seed)
+
+    if args.promapen_test_parquet and os.path.exists(args.promapen_test_parquet):
+        print("[Benchmark] Running ProMaPen conflict-separation audit...")
+        pm_te = pd.read_parquet(args.promapen_test_parquet)
+        report_metrics["promapen_conflict_rate"] = {
+            mt: round(float((g["num_conflict"] >= 1).mean()), 4)
+            for mt, g in pm_te.groupby("match_type")
+        }
+
     sys_cfg = {
         "img_model_name": args.img_model,
         "txt_model_name": args.txt_model,
@@ -641,11 +804,27 @@ def main():
         f"- **Text Backbone:** `{args.txt_model}` (extra PriceRunner: `{extra_txt_df is not None}`)",
         f"- **Best tau (Fold 3):** `{best_tau:.3f}` | **Val F1 (clean):** `{best_val_f1:.4f}`",
         "",
-        "| Chế độ kiểm thử (Fold 4) | Row-wise F1 | Precision | Recall |",
+        "## 1. Shopee Holdout Fold 4",
+        "| Chế độ kiểm thử | Row-wise F1 | Precision | Recall |",
         "|---|---:|---:|---:|",
     ]
     for mode, m in report_metrics["test_fold4"].items():
         md.append(f"| `{mode}` | {m['rowwise_f1']:.4f} | {m['precision']:.4f} | {m['recall']:.4f} |")
+
+    if "abo_benchmark" in report_metrics:
+        md += ["", "## 2. ABO-Matching Test (SigLIP2 768-d)", "| Cấu hình | P | R | F1 | ROC-AUC | PR-AUC | tau |", "|---|---:|---:|---:|---:|---:|---:|"]
+        for k, m in report_metrics["abo_benchmark"]["configs"].items():
+            md.append(f"| `{k}` | {m['precision']:.4f} | {m['recall']:.4f} | {m['f1']:.4f} | {m['roc_auc']:.4f} | {m['pr_auc']:.4f} | {m['best_tau']:.3f} |")
+        md += ["", "## 3. ABO Robustness (C1 vs C2)", "| Kịch bản | C1 F1 | C1 AUC | C2 F1 | C2 AUC |", "|---|---:|---:|---:|---:|"]
+        rob = report_metrics["abo_benchmark"]["robustness"]
+        for mode in ("clean", "no_img", "no_txt"):
+            md.append(f"| `{mode}` | {rob[f'{mode}__C1']['f1']:.4f} | {rob[f'{mode}__C1']['roc_auc']:.4f} | {rob[f'{mode}__C2']['f1']:.4f} | {rob[f'{mode}__C2']['roc_auc']:.4f} |")
+
+    if "promapen_conflict_rate" in report_metrics:
+        md += ["", "## 4. ProMaPen Test Conflict Separation", "| Match Type | `num_conflict >= 1` |", "|---|---:|"]
+        for mt, rate in report_metrics["promapen_conflict_rate"].items():
+            md.append(f"| `{mt}` | {rate:.4f} |")
+
     (out_dir / "kaggle_report.md").write_text("\n".join(md) + "\n", encoding="utf-8")
     print("\n".join(md))
 

@@ -24,7 +24,10 @@ EXTRA_PARQUET = os.environ.get("PRODUCTMATCH_EXTRA_PARQUET", "data/processed/pri
 API_KEY = os.environ.get("PRODUCTMATCH_API_KEY", "").strip()
 CORS_ORIGINS = [
     o.strip()
-    for o in os.environ.get("PRODUCTMATCH_CORS_ORIGINS", "http://127.0.0.1:8000,http://localhost:8000,null").split(",")
+    for o in os.environ.get(
+        "PRODUCTMATCH_CORS_ORIGINS",
+        "http://127.0.0.1:8000,http://localhost:8000,https://productmatch-hutech.netlify.app,https://main--productmatch-hutech.netlify.app,null",
+    ).split(",")
     if o.strip()
 ]
 
