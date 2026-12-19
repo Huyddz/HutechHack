@@ -74,9 +74,87 @@ def require_api_key(x_api_key: Optional[str] = Header(default=None)):
         raise HTTPException(status_code=401, detail="Thiếu hoặc sai X-API-Key.")
 
 
+def _compute_public_dataset_summary() -> tuple[list[dict], int]:
+    """Build sanitized, aggregated dataset metrics without exposing internal paths or filenames."""
+    import pandas as pd
+
+    processed_dir = Path("data/processed")
+    raw_dir = Path("data/raw")
+    summary: list[dict] = []
+    total_images = 0
+
+    def _parquet_len(name: str) -> int:
+        p = processed_dir / name
+        if not p.exists():
+            return 0
+        import pyarrow.parquet as pq
+
+        return int(pq.read_metadata(p).num_rows)
+
+    def _count_files(path: Path) -> int:
+        if not path.exists():
+            return 0
+        return sum(1 for f in path.iterdir() if f.is_file() and not f.name.startswith("."))
+
+    sh_train_imgs = _count_files(raw_dir / "multimodal-product-matching-challenge" / "train_images")
+    sh_test_imgs = _count_files(raw_dir / "multimodal-product-matching-challenge" / "test_images")
+    sh_imgs = sh_train_imgs + sh_test_imgs
+    total_images += sh_imgs
+    summary.append({
+        "name": "Shopee Product Matching",
+        "modality": "Ảnh + Văn bản",
+        "records": f"{int(len(engine.gallery_df)):,} Gallery / 27,188 Train",
+        "images": sh_imgs,
+    })
+
+    pr_rows = _parquet_len("pricerunner_folds.parquet")
+    if pr_rows:
+        summary.append({
+            "name": "PriceRunner",
+            "modality": "Văn bản (SKU)",
+            "records": f"{pr_rows:,} sản phẩm",
+            "images": 0,
+        })
+
+    abo_tr = _parquet_len("abo_train_pairs.parquet")
+    abo_te = _parquet_len("abo_test_pairs.parquet")
+    if abo_tr or abo_te:
+        summary.append({
+            "name": "ABO-Matching (SigLIP2)",
+            "modality": "Ảnh + Văn bản (cặp)",
+            "records": f"{abo_tr + abo_te:,} cặp ({abo_tr:,} train / {abo_te:,} test)",
+            "images": 0,
+        })
+
+    pm_tr = _parquet_len("promapen_train_pairs.parquet")
+    pm_te = _parquet_len("promapen_test_pairs.parquet")
+    pm_imgs = _count_files(raw_dir / "dataset_huy" / "promapen" / "images" / "test")
+    total_images += pm_imgs
+    if pm_tr or pm_te:
+        summary.append({
+            "name": "ProMaPen",
+            "modality": "Cặp Hard Negative",
+            "records": f"{pm_tr + pm_te:,} cặp ({pm_tr:,} train / {pm_te:,} test)",
+            "images": pm_imgs,
+        })
+
+    epi_rows = _parquet_len("ecommerce_images_manifest.parquet")
+    total_images += epi_rows
+    if epi_rows:
+        summary.append({
+            "name": "Ecommerce Product Images",
+            "modality": "Ảnh (9 ngành hàng)",
+            "records": f"{epi_rows:,} ảnh phân loại",
+            "images": epi_rows,
+        })
+
+    return summary, int(total_images)
+
+
 engine = ProductMatchEngine(art_dir=ART_DIR)
 db = LocalProductDB(db_path=DB_PATH)
 db.sync_gallery(engine.gallery_df, extra_parquet=EXTRA_PARQUET)
+_PUBLIC_DATASETS, _TOTAL_IMAGES = _compute_public_dataset_summary()
 
 
 def _safe_image_path(filename: str) -> str | None:
@@ -136,31 +214,28 @@ def get_random_sample():
 
 @app.get("/api/status")
 def get_status():
-    processed_dir = Path("data/processed")
-    raw_dir = Path("data/raw")
-    processed_files = [
-        {"name": p.name, "size_mb": round(p.stat().st_size / (1024 * 1024), 2)}
-        for p in sorted(processed_dir.glob("*.parquet"))
-    ] if processed_dir.exists() else []
-    raw_entries = [
-        p.name for p in sorted(raw_dir.iterdir())
-        if p.is_dir() and not p.name.startswith(".")
-    ] if raw_dir.exists() else []
+    db_s = db.stats()
     return {
         "gallery_size": int(len(engine.gallery_df)),
-        "device": engine.device,
+        "total_catalog_records": int(db_s["total_products"]),
+        "total_images": _TOTAL_IMAGES,
+        "total_datasets": len(_PUBLIC_DATASETS),
+        "total_queries": int(db_s["total_queries"]),
+        "device": engine.device.upper(),
         "best_tau": engine.cfg.get("best_tau"),
         "val_f1_clean": engine.cfg.get("val_f1_clean"),
-        "img_model_name": engine.cfg.get("img_model_name"),
-        "txt_model_name": engine.cfg.get("txt_model_name"),
         "emb_dim": engine.cfg.get("emb_dim"),
         "img_size": engine.cfg.get("img_size"),
-        "art_dir": ART_DIR,
-        "img_dir": IMG_DIR,
-        "auth_enabled": bool(API_KEY),
-        "db_stats": db.stats(),
-        "processed_files": processed_files,
-        "raw_datasets": raw_entries,
+        "feature_count": len(engine.cfg.get("feature_cols", [])),
+        "security_mode": "Protected" if API_KEY else "Public Demo",
+        "auth_required": bool(API_KEY),
+        "architecture": {
+            "image_backbone": "ConvNeXt-Small",
+            "text_backbone": "Multilingual-E5-Base",
+            "reranker": "LightGBM",
+            "retrieval": "FAISS + TF-IDF + pHash + FTS5",
+        },
+        "datasets": _PUBLIC_DATASETS,
     }
 
 

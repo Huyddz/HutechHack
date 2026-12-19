@@ -626,25 +626,25 @@
             </dl>
           </div>
           <div class="lg:col-span-6 bg-white border border-line p-8">
-            <h3 class="font-display font-bold text-lg text-ink mb-5">Tài nguyên dữ liệu cục bộ</h3>
+            <h3 class="font-display font-bold text-lg text-ink mb-5">Tổng hợp bộ dữ liệu</h3>
             <div id="datasetInfo" class="text-[14px] text-muted">Đang chờ kết nối API...</div>
           </div>
         </div>
 
-        <!-- Local DB Search, Security Key & Query History -->
+        <!-- Local DB Search & Query History -->
         <div class="grid grid-cols-1 lg:grid-cols-12 gap-8 mt-8">
           <div class="lg:col-span-5 bg-white border border-line p-8">
-            <h3 class="font-display font-bold text-lg text-ink mb-4">Bảo mật &amp; Tra cứu nhanh FTS5</h3>
-            <div class="mb-6 pb-6 border-b border-line">
-              <label for="apiKeyInput" class="block text-[13px] text-muted mb-1.5">X-API-Key (chỉ cần nếu bật <code class="font-mono text-[12px]">PRODUCTMATCH_API_KEY</code>)</label>
+            <h3 class="font-display font-bold text-lg text-ink mb-4">Tra cứu nhanh chỉ mục sản phẩm</h3>
+            <div id="apiKeyWrap" class="hidden mb-6 pb-6 border-b border-line">
+              <label for="apiKeyInput" class="block text-[13px] text-muted mb-1.5">Khóa truy cập dịch vụ</label>
               <div class="flex gap-2">
-                <input id="apiKeyInput" type="password" placeholder="Để trống nếu chạy local mở" class="flex-1 border border-line bg-paper px-3 py-2 text-[14px] font-mono outline-none focus:border-cobalt" />
+                <input id="apiKeyInput" type="password" placeholder="Nhập khóa truy cập nếu được cấp" class="flex-1 border border-line bg-paper px-3 py-2 text-[14px] font-mono outline-none focus:border-cobalt" />
                 <button type="button" onclick="saveApiKey()" class="px-4 py-2 bg-ink text-white text-[13px] font-medium hover:bg-cobalt transition-colors">Lưu</button>
               </div>
               <p id="authStateText" class="text-[12px] text-muted mt-2"></p>
             </div>
             <div>
-              <label for="ftsQueryInput" class="block text-[13px] text-muted mb-1.5">Tìm SKU / từ khóa trong SQLite cục bộ</label>
+              <label for="ftsQueryInput" class="block text-[13px] text-muted mb-1.5">Tìm nhanh theo từ khóa hoặc mã SKU</label>
               <div class="flex gap-2">
                 <input id="ftsQueryInput" type="text" placeholder="Ví dụ: iphone 8 64gb" class="flex-1 border border-line bg-paper px-3 py-2 text-[14px] outline-none focus:border-cobalt" />
                 <button type="button" onclick="runCatalogSearch()" class="px-4 py-2 bg-cobalt text-white text-[13px] font-medium hover:bg-cobalt-dark transition-colors">Tìm</button>
@@ -873,11 +873,12 @@
         setApiConnectionState(true, s);
         if (manualRetry) showToast('Đã kết nối lại với máy chủ API.');
 
+        const arch = s.architecture || {};
         document.getElementById('statCards').innerHTML = [
-          ['Gallery Index', s.gallery_size.toLocaleString(), 'bản ghi đã đồng bộ', 'lg:col-span-3'],
-          ['Validation F1', s.val_f1_clean ?? 'N/A', 'tập kiểm thử sạch', 'lg:col-span-3'],
-          ['Ngưỡng tối ưu', defaultTau, 'giá trị tau mặc định', 'lg:col-span-3'],
-          ['Embedding Dim', s.emb_dim ?? 'N/A', `ảnh ${s.img_size}×${s.img_size}px`, 'lg:col-span-3'],
+          ['Gallery đang phục vụ', (s.gallery_size || 0).toLocaleString(), 'bản ghi đã đồng bộ vector', 'lg:col-span-3'],
+          ['Tổng chỉ mục FTS5', (s.total_catalog_records || 0).toLocaleString(), `${s.total_datasets || 0} bộ dữ liệu tích hợp`, 'lg:col-span-3'],
+          ['Tổng số ảnh dữ liệu', (s.total_images || 0).toLocaleString(), 'ảnh sản phẩm đã kiểm kê', 'lg:col-span-3'],
+          ['Validation F1', s.val_f1_clean ?? 'N/A', `ngưỡng tối ưu τ = ${defaultTau}`, 'lg:col-span-3'],
         ].map(([k, v, sub, span]) => `
           <div class="${span} bg-white border border-line p-6">
             <p class="text-[13px] text-muted">${k}</p>
@@ -887,44 +888,52 @@
         `).join('');
 
         document.getElementById('modelInfo').innerHTML = [
-          ['Image Encoder', s.img_model_name],
-          ['Text Encoder', s.txt_model_name],
-          ['Thiết bị suy luận', s.device.toUpperCase()],
-          ['Thư mục mô hình', s.art_dir],
-          ['Thư mục ảnh', s.img_dir],
+          ['Image Backbone', arch.image_backbone || 'ConvNeXt-Small'],
+          ['Text Backbone', arch.text_backbone || 'Multilingual-E5-Base'],
+          ['Bộ xếp hạng lại', `${arch.reranker || 'LightGBM'} (${s.feature_count || 21} đặc trưng)`],
+          ['Cơ chế truy xuất', arch.retrieval || 'FAISS + TF-IDF + pHash + FTS5'],
+          ['Không gian vector', `${s.emb_dim || 512} chiều · ảnh ${s.img_size || 256}×${s.img_size || 256}px`],
+          ['Thiết bị suy luận', s.device || 'CPU'],
+          ['Chế độ truy cập', s.security_mode || 'Public Demo'],
+          ['Lượt truy vấn đã ghi', (s.total_queries ?? 0).toLocaleString()],
         ].map(([k, v]) => `
           <div class="py-3 flex justify-between gap-4">
             <dt class="text-muted shrink-0">${escapeHtml(k)}</dt>
-            <dd class="font-mono text-[13px] text-ink text-right break-all">${escapeHtml(v)}</dd>
+            <dd class="font-mono text-[13px] text-ink text-right">${escapeHtml(v)}</dd>
           </div>
         `).join('');
 
-        const procRows = (s.processed_files || []).map(f => `
-          <div class="flex items-center justify-between py-2.5 border-b border-line last:border-0">
-            <span class="font-mono text-[13px] text-ink">${escapeHtml(f.name)}</span>
-            <span class="font-mono text-[13px] text-muted">${f.size_mb} MB</span>
-          </div>
-        `).join('') || '<p class="text-muted py-2">Chưa có tệp trong data/processed/</p>';
+        const dsRows = (s.datasets || []).map(d => `
+          <tr class="border-b border-line last:border-0">
+            <td class="py-3 pr-3 font-medium text-ink">${escapeHtml(d.name)}</td>
+            <td class="py-3 px-2 text-muted">${escapeHtml(d.modality)}</td>
+            <td class="py-3 px-2 font-mono text-[12px] text-ink text-right">${escapeHtml(d.records)}</td>
+            <td class="py-3 pl-2 font-mono text-[12px] text-muted text-right">${d.images > 0 ? d.images.toLocaleString() : '--'}</td>
+          </tr>
+        `).join('');
 
-        const rawList = (s.raw_datasets || []).map(d =>
-          `<div class="font-mono text-[13px] text-ink py-1">${escapeHtml(d)}</div>`
-        ).join('') || '<div class="text-muted">Trống</div>';
+        document.getElementById('datasetInfo').innerHTML = dsRows
+          ? `<div class="overflow-x-auto"><table class="w-full text-[13px]">
+              <thead>
+                <tr class="border-b-2 border-ink text-left text-[12px] text-muted">
+                  <th class="pb-2 pr-3 font-medium">Bộ dữ liệu</th>
+                  <th class="pb-2 px-2 font-medium">Loại</th>
+                  <th class="pb-2 px-2 font-medium text-right">Quy mô</th>
+                  <th class="pb-2 pl-2 font-medium text-right">Số ảnh</th>
+                </tr>
+              </thead>
+              <tbody>${dsRows}</tbody>
+            </table></div>`
+          : '<p class="text-muted">Chưa có thống kê dữ liệu.</p>';
 
-        document.getElementById('datasetInfo').innerHTML = `
-          <div class="mb-6">
-            <p class="text-[13px] font-medium text-muted mb-2">Dữ liệu đã chuẩn hóa (data/processed/)</p>
-            <div class="border-t border-line">${procRows}</div>
-          </div>
-          <div>
-            <p class="text-[13px] font-medium text-muted mb-2">Thư mục dữ liệu gốc (data/raw/)</p>
-            <div class="border-t border-line pt-2">${rawList}</div>
-          </div>
-        `;
-        const dbTotal = s.db_stats ? s.db_stats.total_products.toLocaleString() : '0';
-        document.getElementById('authStateText').textContent = s.auth_enabled
-          ? `Xác thực X-API-Key đang BẬT · SQLite FTS5: ${dbTotal} sản phẩm.`
-          : `Chế độ local mở (không yêu cầu API Key) · SQLite FTS5: ${dbTotal} sản phẩm.`;
-        document.getElementById('apiKeyInput').value = sessionStorage.getItem('pm_api_key') || '';
+        const keyWrap = document.getElementById('apiKeyWrap');
+        if (s.auth_required) {
+          keyWrap.classList.remove('hidden');
+          document.getElementById('authStateText').textContent = 'Hệ thống đang bật xác thực khóa truy cập.';
+          document.getElementById('apiKeyInput').value = sessionStorage.getItem('pm_api_key') || '';
+        } else {
+          keyWrap.classList.add('hidden');
+        }
         loadHistory();
       } catch (err) {
         setApiConnectionState(false);
