@@ -14,6 +14,9 @@ from transformers import AutoTokenizer
 from models_def import ShopeeImageNet, ShopeeTextNet, compare_num_sets, get_img_transform, parse_attributes_dict
 
 
+_BYTE_POPCOUNT = np.array([bin(i).count("1") for i in range(256)], dtype=np.uint8)
+
+
 class ProductMatchEngine:
     def __init__(self, art_dir: str = "models/productmatch_deploy_v3"):
         self.art_dir = art_dir
@@ -70,11 +73,16 @@ class ProductMatchEngine:
                 for t in self.gallery_df["title"].fillna("").astype(str).tolist()
             ]
 
-        self.phash_map: dict[str, list[int]] = {}
+        self._phash_u64 = np.zeros(len(self.gallery_df), dtype=np.uint64)
+        self._phash_valid = np.zeros(len(self.gallery_df), dtype=bool)
         if "image_phash" in self.gallery_df.columns:
             for idx, ph in enumerate(self.gallery_df["image_phash"].fillna("").astype(str).values):
                 if ph:
-                    self.phash_map.setdefault(ph, []).append(idx)
+                    try:
+                        self._phash_u64[idx] = int(ph, 16)
+                        self._phash_valid[idx] = True
+                    except ValueError:
+                        pass
 
         self.img_tfms = get_img_transform(
             self.cfg["img_model_name"],
@@ -108,13 +116,27 @@ class ProductMatchEngine:
         except Exception:
             return 64
 
-    def search(self, image: Image.Image | None = None, title: str = "", top_k: int = 40, tau: float | None = None):
+    def _phash_neighbors(self, q_phash: str, max_hamming: int = 4) -> list[int]:
+        try:
+            q_val = np.uint64(int(q_phash, 16))
+        except Exception:
+            return []
+        if not self._phash_valid.any():
+            return []
+        xored = (self._phash_u64 ^ q_val).view(np.uint8).reshape(len(self._phash_u64), 8)
+        dists = _BYTE_POPCOUNT[xored].sum(axis=1)
+        return np.flatnonzero((dists <= max_hamming) & self._phash_valid).tolist()
+
+    def search(self, image: Image.Image | None = None, title: str = "", top_k: int | None = None, tau: float | None = None):
         if image is None and (not title or not title.strip()):
             raise ValueError("Phải cung cấp ít nhất hình ảnh hoặc tiêu đề sản phẩm.")
 
-        tau = tau if tau is not None else self.cfg["best_tau"]
         has_img = image is not None
         has_txt = bool(title and title.strip())
+        mode = "clean" if (has_img and has_txt) else ("no_img" if has_txt else "no_txt")
+        top_k = top_k if top_k is not None else int(self.cfg.get("k_top", 40))
+        if tau is None:
+            tau = float(self.cfg.get("tau_by_mode", {}).get(mode, self.cfg["best_tau"]))
 
         q_img_emb, q_phash = None, None
         if has_img:
@@ -151,7 +173,7 @@ class ProductMatchEngine:
         if has_img:
             sims_i, idxs_i = self.idx_img.search(q_img_emb, k_eff)
             cand_indices.update(i for i in idxs_i[0].tolist() if i >= 0)
-            cand_indices.update(self.phash_map.get(q_phash, []))
+            cand_indices.update(self._phash_neighbors(q_phash, max_hamming=4))
             img_stats = {"max": float(sims_i[0, 0]), "mean": float(sims_i[0].mean()), "std": float(sims_i[0].std())}
 
         if has_txt:
@@ -221,9 +243,11 @@ class ProductMatchEngine:
             meta_info.append((idx, g_row, s_img, s_txt, s_tfidf, num_match, num_conflict))
 
         feat_df = pd.DataFrame(rows)[self.cfg["feature_cols"]]
-        probs = self.reranker.predict(feat_df)
+        probs = np.asarray(self.reranker.predict(feat_df))
         if self.cb_reranker is not None:
-            probs = 0.6 * np.asarray(probs) + 0.4 * self.cb_reranker.predict_proba(feat_df)[:, 1]
+            w_lgb = float(self.cfg.get("ensemble_w_lgb_by_mode", {}).get(mode, 0.6))
+            p_cb = self.cb_reranker.predict_proba(feat_df)[:, 1]
+            probs = w_lgb * probs + (1.0 - w_lgb) * p_cb
 
         matches, rejected = [], []
         for prob, (_, g_row, s_img, s_txt, s_tfidf, n_match, n_conf) in zip(probs, meta_info):
@@ -252,6 +276,7 @@ class ProductMatchEngine:
         rejected.sort(key=lambda x: x["match_prob"], reverse=True)
 
         return {
+            "mode": mode,
             "tau_used": round(float(tau), 3),
             "modalities": {"has_image": has_img, "has_text": has_txt},
             "query_attributes": self._serialize_attrs(q_attrs),

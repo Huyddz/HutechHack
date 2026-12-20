@@ -176,7 +176,14 @@ def predict_dataset(
 
             cb = CatBoostClassifier()
             cb.load_model(cb_path)
-            probs = 0.6 * probs + 0.4 * cb.predict_proba(feat_df)[:, 1]
+            w_map = cfg.get("ensemble_w_lgb_by_mode", {})
+            w_clean = float(w_map.get("clean", 0.6))
+            w_no_img = float(w_map.get("no_img", 0.6))
+            w_no_txt = float(w_map.get("no_txt", 0.6))
+            is_im = feat_df["is_img_missing"].to_numpy() == 1
+            is_tx = feat_df["is_txt_missing"].to_numpy() == 1
+            w_lgb = np.where(is_im, w_no_img, np.where(is_tx, w_no_txt, w_clean))
+            probs = w_lgb * probs + (1.0 - w_lgb) * cb.predict_proba(feat_df)[:, 1]
         for (pu, pv, n_conf), p in zip(pair_meta, probs):
             directed_preds[(pu, pv)] = float(p)
             if n_conf >= 1:

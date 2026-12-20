@@ -240,7 +240,7 @@ def get_random_sample():
 def get_status():
     img_name = str(engine.cfg.get("img_model_name", "")).lower()
     img_label = "SigLIP2-Base" if "siglip2" in img_name else ("SigLIP" if "siglip" in img_name else "ConvNeXt-Small")
-    reranker_label = "LightGBM + CatBoost" if engine.cb_reranker is not None else "LightGBM"
+    reranker_label = "LightGBM + CatBoost (adaptive)" if engine.cb_reranker is not None else "LightGBM"
     k_top = engine.cfg.get("k_top", 30)
     return {
         "gallery_size": int(len(engine.gallery_df)),
@@ -248,6 +248,7 @@ def get_status():
         "total_datasets": len(_PUBLIC_DATASETS),
         "device": engine.device.upper(),
         "best_tau": engine.cfg.get("best_tau"),
+        "tau_by_mode": engine.cfg.get("tau_by_mode"),
         "val_f1_clean": engine.cfg.get("val_f1_clean"),
         "emb_dim": engine.cfg.get("emb_dim"),
         "img_size": engine.cfg.get("img_size"),

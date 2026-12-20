@@ -23,15 +23,18 @@ docker run --rm -p 8000:8000 productmatch
 
 1. **Đối sánh sản phẩm:** Kéo thả ảnh và/hoặc nhập tiêu đề (hoặc chọn mẫu ngẫu nhiên từ Gallery). Hỗ trợ công tắc giả lập thiếu ảnh/thiếu text, thanh trượt chỉnh ngưỡng $\tau$ trực tiếp, hiển thị thuộc tính trích xuất chuẩn hóa (`GB`, `g`, `ml`, `pack`, `tiers`, `model_codes`), danh sách **Trùng khớp** và **Ứng viên bị loại** do mâu thuẫn thuộc tính.
 2. **Xử lý hàng loạt:** Tải lên tệp `.csv` hoặc `.parquet` ngay trên trình duyệt để chạy toàn bộ pipeline 5 tầng và tự động tải về `submission.csv` (`posting_id,matches`).
-3. **Hệ thống & Dữ liệu:** Theo dõi trạng thái **Full Gallery** (`27.188` SP), cấu hình mô hình đang nạp (`val_f1_clean = 0.8629`, `best_tau = 0.80`), thiết bị suy luận và danh sách bộ dữ liệu sẵn sàng.
+3. **Hệ thống & Dữ liệu:** Theo dõi trạng thái **Full Gallery** (`27.188` SP), cấu hình mô hình đang nạp (`val_f1_clean = 0.8652`, `tau = 0.75` clean / `0.60` text-only), thiết bị suy luận và danh sách bộ dữ liệu sẵn sàng.
 
 ## So sánh thông số các phiên bản
 
-| Phiên bản | Image Backbone | Gallery | `K_top` | Reranker | `tau` (Fold 3) | Val F1 (Fold 3) | Fold 4 `clean` F1 (P / R) | Fold 4 `no_img` F1 | Fold 4 `no_txt` F1 |
+| Phiên bản | Image Backbone | Gallery | `K_top` | Reranker | `tau` (Fold 3) | Val F1 (Fold 3) | Fold 4 `clean` (F1 / P / R) | Fold 4 `no_img` F1 | Fold 4 `no_txt` F1 |
 |---|---|---:|---:|---|---:|---:|---|---:|---:|
 | v1 | `convnext_small` (`256px`) | 5.424 | 30 | LightGBM | 0.740 | **0.8837** | — | — | — |
-| v2 | `convnext_small` (`256px`) | 5.424 | 30 | LightGBM | 0.530 | 0.8660 | **0.8577** (0.8490 / 0.6872) | **0.7998** | **0.7907** |
-| **v3 (Live)** | `siglip2-base-patch16-224` (`224px`) | **27.188** | **50** | **LGB (0.6) + CB (0.4)** | 0.800 (`tau_soft=0.35`) | 0.8629 | 0.8369 (0.8338 / 0.6316) | 0.7913 | 0.6877 |
+| v2 | `convnext_small` (`256px`) | 5.424 | 30 | LightGBM | 0.530 | 0.8660 | **0.8577** (0.8490 / 0.6872) | 0.7998 | **0.7907** |
+| v3 gốc | `siglip2-base-patch16-224` (`224px`) | **27.188** | **50** | LGB 0.6 + CB 0.4 | 0.800 (`tau_soft=0.35`) | 0.8629 | 0.8369 (0.8338 / 0.6316) | 0.7913 | 0.6877 |
+| **v3 hiệu chỉnh (Live)** | `siglip2-base-patch16-224` (`224px`) | **27.188** | **50** | **Adaptive LGB + CB** | `0.75` / `0.60` (`no_img`) | **0.8652** (`0.8231` `no_img`) | **0.8558** (0.8834 / 0.6407) | **0.8169** (P 0.8255 / R 0.6449) | *(chưa đổi)* |
+
+> **Bundle v3 (Hugging Face, `1.98 GB`):** `https://huggingface.co/HuyPalmer/product_match_hutech_hack_2026/resolve/main/productmatch_deploy_v3.zip` (chỉ tải về khi chạy server stateless qua biến `PRODUCTMATCH_BUNDLE_URL`).
 
 ## Kiến trúc 5 tầng
 

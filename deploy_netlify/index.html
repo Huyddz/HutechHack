@@ -239,8 +239,8 @@
             <text x="148" y="96" fill="#DC2626" font-family="JetBrains Mono, monospace" font-size="10">Cut</text>
           </svg>
           <div class="mt-6 pt-5 border-t border-line flex justify-between text-[13px] font-mono text-muted">
-            <span>Validation F1: <strong class="text-ink" id="heroF1">0.8629</strong></span>
-            <span>&tau; mặc định: <strong class="text-cobalt" id="heroTau">0.80</strong></span>
+            <span>Validation F1: <strong class="text-ink" id="heroF1">0.8652</strong></span>
+            <span>&tau; mặc định: <strong class="text-cobalt" id="heroTau">0.75</strong></span>
           </div>
         </div>
       </div>
@@ -364,7 +364,7 @@
         <div class="md:col-span-8">
           <div class="h-2.5 w-full flex overflow-hidden border border-line">
             <div class="w-[45%] bg-slate-200" title="0.10 - 0.50: Ưu tiên độ phủ"></div>
-            <div class="w-[30%] bg-cobalt" title="0.50 - 0.80: Vùng cân bằng (tối ưu tại 0.80)"></div>
+            <div class="w-[30%] bg-cobalt" title="0.50 - 0.80: Vùng cân bằng (tối ưu tại 0.75)"></div>
             <div class="w-[25%] bg-ink" title="0.80 - 0.95: Ưu tiên độ chính xác"></div>
           </div>
           <div class="mt-3 grid grid-cols-3 gap-4 text-[13px]">
@@ -374,7 +374,7 @@
             </div>
             <div>
               <div class="font-mono font-semibold text-cobalt">0.50 – 0.79</div>
-              <div class="text-muted mt-0.5">Cân bằng. Giá trị tối ưu v3 mặc định là <strong class="text-ink">0.80</strong>.</div>
+              <div class="text-muted mt-0.5">Cân bằng. Mặc định v3: <strong class="text-ink">0.75</strong> (chỉ text: <strong class="text-ink">0.60</strong>).</div>
             </div>
             <div>
               <div class="font-mono font-semibold text-ink">0.80 – 0.95</div>
@@ -485,16 +485,16 @@
                   <span id="tauHintText" class="font-normal text-cobalt ml-1.5">Cân bằng &mdash; khuyến nghị</span>
                 </label>
                 <div class="flex items-center gap-3">
-                  <span id="tauLabel" class="font-mono text-[15px] font-semibold text-ink">0.80</span>
+                  <span id="tauLabel" class="font-mono text-[15px] font-semibold text-ink">0.75</span>
                   <button type="button" onclick="resetTau()" class="text-[12px] text-muted underline underline-offset-4 hover:text-cobalt transition-colors">
-                    Về mặc định
+                    Về tự động
                   </button>
                 </div>
               </div>
-              <input type="range" id="tauSlider" min="0.10" max="0.95" step="0.01" value="0.80" class="w-full" oninput="syncTauLabel(this.value)" />
+              <input type="range" id="tauSlider" min="0.10" max="0.95" step="0.01" value="0.75" class="w-full" oninput="tauManuallySet=true;syncTauLabel(this.value)" />
               <div class="mt-2 flex justify-between text-[12px] font-mono text-muted">
                 <span>0.10 (Ưu tiên Recall)</span>
-                <span>0.80 (Tối ưu Val v3)</span>
+                <span>0.75 (clean) / 0.60 (chỉ text)</span>
                 <span>0.95 (Ưu tiên Precision)</span>
               </div>
               <p class="mt-3 text-[13px] text-muted leading-relaxed">
@@ -577,7 +577,7 @@
             <div class="mt-6 flex flex-wrap items-center justify-between gap-4">
               <div class="flex items-center gap-3">
                 <label for="batchTau" class="text-[14px] text-ink">Ghi đè ngưỡng &tau;:</label>
-                <input type="number" id="batchTau" step="0.01" min="0.1" max="0.95" placeholder="0.80" class="w-24 border border-line bg-paper px-3 py-2 text-[14px] font-mono outline-none focus:border-cobalt" />
+                <input type="number" id="batchTau" step="0.01" min="0.1" max="0.95" placeholder="0.75" class="w-24 border border-line bg-paper px-3 py-2 text-[14px] font-mono outline-none focus:border-cobalt" />
               </div>
               <button type="button" onclick="runBatchPredict()" id="btnBatchRun" class="px-6 py-3 bg-cobalt hover:bg-cobalt-dark text-white text-[15px] font-semibold transition-colors active:scale-[0.98]">
                 Chạy và tải submission.csv
@@ -658,7 +658,8 @@
         ? 'http://127.0.0.1:8000'
         : (_isLocalHost ? '' : DEFAULT_REMOTE_API)
     );
-    let defaultTau = 0.80;
+    let defaultTau = 0.75;
+    let tauManuallySet = false;
     let toastTimer = null;
 
     function apiUrl(path) {
@@ -785,6 +786,7 @@
     }
 
     function resetTau() {
+      tauManuallySet = false;
       document.getElementById('tauSlider').value = defaultTau;
       syncTauLabel(defaultTau);
     }
@@ -831,8 +833,8 @@
         const res = await fetch(apiUrl('/api/status'), { headers: authHeaders() });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const s = await res.json();
-        defaultTau = s.best_tau ?? 0.80;
-        document.getElementById('heroF1').textContent = s.val_f1_clean ?? '0.8629';
+        defaultTau = s.best_tau ?? 0.75;
+        document.getElementById('heroF1').textContent = s.val_f1_clean ?? '0.8652';
         document.getElementById('heroTau').textContent = defaultTau;
         document.getElementById('tauSlider').value = defaultTau;
         syncTauLabel(defaultTau);
@@ -963,7 +965,8 @@
       fd.append('sample_image_name', document.getElementById('sampleImgName').value);
       fd.append('disable_image', document.getElementById('chkNoImg').checked);
       fd.append('disable_text', document.getElementById('chkNoTxt').checked);
-      fd.append('tau', document.getElementById('tauSlider').value);
+      // Only send manual tau when dragged; otherwise backend selects tau_by_mode
+      if (tauManuallySet) fd.append('tau', document.getElementById('tauSlider').value);
       const rawFile = document.getElementById('fileInput').files[0];
       if (rawFile && !document.getElementById('chkNoImg').checked) {
         fd.append('file', await compressImageFile(rawFile));

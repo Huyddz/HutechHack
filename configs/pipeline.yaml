@@ -51,4 +51,4 @@ stage4:
   tau_max: 0.85
   tau_steps: 23
   tau_soft: 0.35
-  best_tau: 0.80
+  best_tau: 0.75
