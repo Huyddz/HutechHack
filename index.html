@@ -919,7 +919,7 @@
         document.getElementById('fileInput').value = '';
         if (data.image) {
           const img = document.getElementById('previewImg');
-          img.src = apiUrl(`/images/${encodeURIComponent(data.image)}`);
+          img.src = apiUrl('/images/' + data.image.split('/').map(encodeURIComponent).join('/'));
           img.classList.remove('hidden');
           document.getElementById('dropHint').classList.add('hidden');
           document.getElementById('btnClearImg').classList.remove('hidden');
@@ -1045,12 +1045,23 @@
         ? `<span class="font-mono text-[12px] text-muted">Group ${escapeHtml(item.label_group)}</span>`
         : '';
 
+      const srcTag = item.source
+        ? `<span class="font-mono text-[11px] uppercase tracking-wide text-muted border border-line px-1.5 py-0.5">${escapeHtml(item.source)}</span>`
+        : '';
+      const imgUrl = item.image ? apiUrl('/images/' + item.image.split('/').map(encodeURIComponent).join('/')) : '';
+      const imgEl = imgUrl
+        ? `<img src="${imgUrl}" onerror="this.style.display='none'" class="w-16 h-16 object-cover border border-line bg-white shrink-0" alt="" />`
+        : `<div class="w-16 h-16 border border-line bg-slate-100 shrink-0 flex items-center justify-center font-mono text-[10px] text-muted">TXT</div>`;
+
       return `
         <article class="result-row py-5 px-2 flex gap-4 items-start">
-          <img src="${apiUrl('/images/' + encodeURIComponent(item.image))}" onerror="this.style.display='none'" class="w-16 h-16 object-cover border border-line bg-white shrink-0" alt="" />
+          ${imgEl}
           <div class="min-w-0 flex-1">
             <div class="flex flex-wrap items-center justify-between gap-2 mb-1">
-              <span class="font-mono text-[12px] font-semibold ${isMatch ? 'text-emerald-700' : 'text-red-600'}">${escapeHtml(label)}</span>
+              <div class="flex flex-wrap items-center gap-2">
+                <span class="font-mono text-[12px] font-semibold ${isMatch ? 'text-emerald-700' : 'text-red-600'}">${escapeHtml(label)}</span>
+                ${srcTag}
+              </div>
               ${grp}
             </div>
             <p class="text-[15px] font-medium text-ink leading-snug mb-2.5">${escapeHtml(item.title)}</p>

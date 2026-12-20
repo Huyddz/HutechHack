@@ -84,6 +84,22 @@ class ProductMatchEngine:
                     except ValueError:
                         pass
 
+        # Per-row modality flags so text-only (PriceRunner) and image-only (Ecommerce) rows score cleanly
+        if "has_img" in self.gallery_df.columns:
+            self._gallery_has_img = self.gallery_df["has_img"].fillna(False).to_numpy(dtype=bool)
+        else:
+            self._gallery_has_img = np.linalg.norm(self.gallery_img_emb, axis=1) > 1e-6
+
+        if "has_txt" in self.gallery_df.columns:
+            self._gallery_has_txt = self.gallery_df["has_txt"].fillna(False).to_numpy(dtype=bool)
+        else:
+            self._gallery_has_txt = self.gallery_df["title"].fillna("").astype(str).str.strip().ne("").to_numpy(dtype=bool)
+
+        if "source" in self.gallery_df.columns:
+            self._gallery_sources = self.gallery_df["source"].fillna("shopee").astype(str).tolist()
+        else:
+            self._gallery_sources = ["shopee"] * len(self.gallery_df)
+
         self.img_tfms = get_img_transform(
             self.cfg["img_model_name"],
             self.cfg["img_size"],
@@ -135,7 +151,8 @@ class ProductMatchEngine:
         has_txt = bool(title and title.strip())
         mode = "clean" if (has_img and has_txt) else ("no_img" if has_txt else "no_txt")
         top_k = top_k if top_k is not None else int(self.cfg.get("k_top", 40))
-        if tau is None:
+        manual_tau = tau is not None
+        if not manual_tau:
             tau = float(self.cfg.get("tau_by_mode", {}).get(mode, self.cfg["best_tau"]))
 
         q_img_emb, q_phash = None, None
@@ -192,14 +209,20 @@ class ProductMatchEngine:
         rows = []
         meta_info = []
         for idx in cand_list:
+            pair_img = has_img and bool(self._gallery_has_img[idx])
+            pair_txt = has_txt and bool(self._gallery_has_txt[idx])
+            if not pair_img and not pair_txt:
+                continue
+
             g_row = self.gallery_df.iloc[idx]
             g_attr = self.gallery_attrs[idx]
+            pair_mode = "clean" if (pair_img and pair_txt) else ("no_img" if pair_txt else "no_txt")
 
-            s_img = float(np.dot(q_img_emb[0], self.gallery_img_emb[idx])) if has_img else np.nan
-            s_txt = float(np.dot(q_txt_emb[0], self.gallery_txt_emb[idx])) if has_txt else np.nan
-            s_tfidf = float(q_tfidf.multiply(self.gallery_tfidf[idx]).sum()) if has_txt else np.nan
+            s_img = float(np.dot(q_img_emb[0], self.gallery_img_emb[idx])) if pair_img else np.nan
+            s_txt = float(np.dot(q_txt_emb[0], self.gallery_txt_emb[idx])) if pair_txt else np.nan
+            s_tfidf = float(q_tfidf.multiply(self.gallery_tfidf[idx]).sum()) if pair_txt else np.nan
             g_phash = str(g_row["image_phash"]) if "image_phash" in g_row and pd.notna(g_row["image_phash"]) else ""
-            h_dist = self._hamming_hex(q_phash, g_phash) if (has_img and g_phash) else np.nan
+            h_dist = self._hamming_hex(q_phash, g_phash) if (pair_img and g_phash) else np.nan
 
             p_stor = compare_num_sets(q_attrs["storage_all"], g_attr["storage_all"])
             p_weig = compare_num_sets(q_attrs["weight_all"], g_attr["weight_all"])
@@ -222,12 +245,12 @@ class ProductMatchEngine:
                 "s_txt": s_txt,
                 "s_tfidf": s_tfidf,
                 "phash_dist": h_dist,
-                "s_prod": (s_img * s_txt) if (has_img and has_txt) else np.nan,
-                "s_diff": abs(s_img - s_txt) if (has_img and has_txt) else np.nan,
-                "img_gap": (img_stats["max"] - s_img) if has_img else np.nan,
-                "img_z": ((s_img - img_stats["mean"]) / (img_stats["std"] + 1e-6)) if has_img else np.nan,
-                "txt_gap": (txt_stats["max"] - s_txt) if has_txt else np.nan,
-                "txt_z": ((s_txt - txt_stats["mean"]) / (txt_stats["std"] + 1e-6)) if has_txt else np.nan,
+                "s_prod": (s_img * s_txt) if (pair_img and pair_txt) else np.nan,
+                "s_diff": abs(s_img - s_txt) if (pair_img and pair_txt) else np.nan,
+                "img_gap": (img_stats["max"] - s_img) if pair_img else np.nan,
+                "img_z": ((s_img - img_stats["mean"]) / (img_stats["std"] + 1e-6)) if pair_img else np.nan,
+                "txt_gap": (txt_stats["max"] - s_txt) if pair_txt else np.nan,
+                "txt_z": ((s_txt - txt_stats["mean"]) / (txt_stats["std"] + 1e-6)) if pair_txt else np.nan,
                 "phi_storage": p_stor,
                 "phi_weight": p_weig,
                 "phi_volume": p_vol,
@@ -237,35 +260,49 @@ class ProductMatchEngine:
                 "code_conflict": code_conflict,
                 "num_match": num_match,
                 "num_conflict": num_conflict,
-                "is_img_missing": int(not has_img),
-                "is_txt_missing": int(not has_txt),
+                "is_img_missing": int(not pair_img),
+                "is_txt_missing": int(not pair_txt),
             })
-            meta_info.append((idx, g_row, s_img, s_txt, s_tfidf, num_match, num_conflict))
+            meta_info.append((idx, g_row, pair_mode, pair_img, pair_txt, s_img, s_txt, s_tfidf, num_match, num_conflict))
+
+        if not rows:
+            return {
+                "mode": mode,
+                "tau_used": round(float(tau), 3),
+                "modalities": {"has_image": has_img, "has_text": has_txt},
+                "query_attributes": self._serialize_attrs(q_attrs),
+                "matches": [],
+                "rejected_hard_negatives": [],
+            }
 
         feat_df = pd.DataFrame(rows)[self.cfg["feature_cols"]]
         probs = np.asarray(self.reranker.predict(feat_df))
         if self.cb_reranker is not None:
-            w_lgb = float(self.cfg.get("ensemble_w_lgb_by_mode", {}).get(mode, 0.6))
+            w_map = self.cfg.get("ensemble_w_lgb_by_mode", {})
+            w_vec = np.array([float(w_map.get(m[2], 0.6)) for m in meta_info], dtype=np.float64)
             p_cb = self.cb_reranker.predict_proba(feat_df)[:, 1]
-            probs = w_lgb * probs + (1.0 - w_lgb) * p_cb
+            probs = w_vec * probs + (1.0 - w_vec) * p_cb
 
+        tau_map = self.cfg.get("tau_by_mode", {})
         matches, rejected = [], []
-        for prob, (_, g_row, s_img, s_txt, s_tfidf, n_match, n_conf) in zip(probs, meta_info):
+        for prob, (idx, g_row, pair_mode, pair_img, pair_txt, s_img, s_txt, s_tfidf, n_match, n_conf) in zip(probs, meta_info):
+            pair_tau = float(tau) if manual_tau else float(tau_map.get(pair_mode, self.cfg["best_tau"]))
             raw_grp = g_row["label_group"] if "label_group" in g_row else None
             grp_val = None if (raw_grp is None or pd.isna(raw_grp)) else (int(raw_grp) if isinstance(raw_grp, (int, np.integer, float)) else str(raw_grp))
             item = {
                 "posting_id": str(g_row["posting_id"]),
+                "source": self._gallery_sources[idx],
                 "title": str(g_row["title"]) if pd.notna(g_row["title"]) else "",
                 "image": str(g_row["image"]) if ("image" in g_row and pd.notna(g_row["image"])) else "",
                 "label_group": grp_val,
                 "match_prob": round(float(prob), 4),
-                "s_img": round(s_img, 4) if has_img else None,
-                "s_txt": round(s_txt, 4) if has_txt else None,
-                "s_tfidf": round(s_tfidf, 4) if has_txt else None,
+                "s_img": round(s_img, 4) if pair_img else None,
+                "s_txt": round(s_txt, 4) if pair_txt else None,
+                "s_tfidf": round(s_tfidf, 4) if pair_txt else None,
                 "num_match": int(n_match),
                 "num_conflict": int(n_conf),
             }
-            if prob >= tau and n_conf == 0:
+            if prob >= pair_tau and n_conf == 0:
                 item["decision"] = "MATCH"
                 matches.append(item)
             elif prob >= 0.35:

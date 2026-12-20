@@ -79,6 +79,7 @@ conda activate productmatch
 pytest -v                                  # Chạy bộ kiểm thử (10 tests)
 python prepare_datasets.py                 # Tái tạo dữ liệu chuẩn hóa
 python build_index.py --fold -1            # Dựng lại Gallery Index trên dữ liệu mới
+python build_all_gallery.py                # Gộp đủ 5 dataset (102.868 SP trên Kaggle GPU -> gallery_all.zip)
 python run_ablation.py --synthetic         # Chạy thực nghiệm đối chứng nhanh
 ```
 

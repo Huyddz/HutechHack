@@ -20,6 +20,11 @@ from predict import predict_dataset
 
 ART_DIR = os.environ.get("PRODUCTMATCH_ART_DIR", "models/productmatch_deploy_v3")
 IMG_DIR = os.path.realpath(os.environ.get("PRODUCTMATCH_IMG_DIR", "data/raw/multimodal-product-matching-challenge/train_images"))
+_EXTRA_IMG_ROOTS = {
+    "promapen": os.path.realpath("data/raw/dataset_huy/promapen"),
+    "abo": os.path.realpath("data/processed/gallery_images/abo"),
+    "ecommerce": os.path.realpath("data/raw/ECOMMERCE_PRODUCT_IMAGES"),
+}
 API_KEY = os.environ.get("PRODUCTMATCH_API_KEY", "").strip()
 CORS_ORIGINS = [
     o.strip()
@@ -95,6 +100,7 @@ def _compute_public_dataset_summary() -> tuple[list[dict], int]:
             return 0
         return sum(1 for f in path.iterdir() if f.is_file() and not f.name.startswith("."))
 
+    src_counts = engine.gallery_df["source"].fillna("shopee").value_counts().to_dict() if "source" in engine.gallery_df.columns else {"shopee": int(len(engine.gallery_df))}
     sh_train_imgs = _count_files(raw_dir / "multimodal-product-matching-challenge" / "train_images")
     sh_test_imgs = _count_files(raw_dir / "multimodal-product-matching-challenge" / "test_images")
     sh_imgs = sh_train_imgs + sh_test_imgs
@@ -102,27 +108,29 @@ def _compute_public_dataset_summary() -> tuple[list[dict], int]:
     summary.append({
         "name": "Shopee Product Matching",
         "modality": "Ảnh + Văn bản",
-        "records": f"{int(len(engine.gallery_df)):,} Gallery / 27,188 Train",
+        "records": f"{int(src_counts.get('shopee', 0)):,} Gallery / 27,188 Train",
         "images": sh_imgs,
     })
 
     pr_rows = _parquet_len("pricerunner_folds.parquet")
     if pr_rows:
+        pr_gal = int(src_counts.get("pricerunner", 0))
         summary.append({
             "name": "PriceRunner",
             "modality": "Văn bản (SKU)",
-            "records": f"{pr_rows:,} sản phẩm",
+            "records": f"{pr_gal:,} Gallery / {pr_rows:,} SP" if pr_gal else f"{pr_rows:,} sản phẩm",
             "images": 0,
         })
 
     abo_tr = _parquet_len("abo_train_pairs.parquet")
     abo_te = _parquet_len("abo_test_pairs.parquet")
     if abo_tr or abo_te:
+        abo_gal = int(src_counts.get("abo", 0))
         summary.append({
             "name": "ABO-Matching (SigLIP2)",
-            "modality": "Ảnh + Văn bản (cặp)",
-            "records": f"{abo_tr + abo_te:,} cặp ({abo_tr:,} train / {abo_te:,} test)",
-            "images": 0,
+            "modality": "Ảnh + Văn bản",
+            "records": f"{abo_gal:,} Gallery / {abo_tr + abo_te:,} cặp" if abo_gal else f"{abo_tr + abo_te:,} cặp ({abo_tr:,} train / {abo_te:,} test)",
+            "images": abo_gal,
         })
 
     pm_tr = _parquet_len("promapen_train_pairs.parquet")
@@ -130,20 +138,22 @@ def _compute_public_dataset_summary() -> tuple[list[dict], int]:
     pm_imgs = _count_files(raw_dir / "dataset_huy" / "promapen" / "images" / "test")
     total_images += pm_imgs
     if pm_tr or pm_te:
+        pm_gal = int(src_counts.get("promapen", 0))
         summary.append({
             "name": "ProMaPen",
-            "modality": "Cặp Hard Negative",
-            "records": f"{pm_tr + pm_te:,} cặp ({pm_tr:,} train / {pm_te:,} test)",
+            "modality": "Ảnh + Văn bản (Hard Neg)",
+            "records": f"{pm_gal:,} Gallery / {pm_tr + pm_te:,} cặp" if pm_gal else f"{pm_tr + pm_te:,} cặp ({pm_tr:,} train / {pm_te:,} test)",
             "images": pm_imgs,
         })
 
     epi_rows = _parquet_len("ecommerce_images_manifest.parquet")
     total_images += epi_rows
     if epi_rows:
+        epi_gal = int(src_counts.get("ecommerce", 0))
         summary.append({
             "name": "Ecommerce Product Images",
             "modality": "Ảnh (9 ngành hàng)",
-            "records": f"{epi_rows:,} ảnh phân loại",
+            "records": f"{epi_gal:,} Gallery / {epi_rows:,} ảnh" if epi_gal else f"{epi_rows:,} ảnh phân loại",
             "images": epi_rows,
         })
 
@@ -184,8 +194,15 @@ _PUBLIC_DATASETS, _TOTAL_IMAGES = _compute_public_dataset_summary()
 def _safe_image_path(filename: str) -> str | None:
     if not filename:
         return None
+    if "/" in filename:
+        prefix, _, rel = filename.partition("/")
+        root = _EXTRA_IMG_ROOTS.get(prefix)
+        if not root or not rel or ".." in rel.split("/"):
+            return None
+        target = os.path.realpath(os.path.join(root, rel))
+        return target if (target.startswith(root + os.sep) and os.path.isfile(target)) else None
     target = os.path.realpath(os.path.join(IMG_DIR, os.path.basename(filename)))
-    if target.startswith(IMG_DIR + os.sep) and os.path.exists(target):
+    if target.startswith(IMG_DIR + os.sep) and os.path.isfile(target):
         return target
     return None
 
@@ -201,7 +218,7 @@ def health():
     return {"status": "ok", "local_only": True, "gallery_size": int(len(engine.gallery_df))}
 
 
-@app.get("/images/{filename}")
+@app.get("/images/{filename:path}")
 def serve_image(filename: str):
     path = _safe_image_path(filename)
     if path:
@@ -213,20 +230,26 @@ def serve_image(filename: str):
 def get_random_sample():
     if len(engine.gallery_df) == 0:
         raise HTTPException(status_code=404, detail="Gallery is empty.")
-    if "label_group" in engine.gallery_df.columns:
-        vc = engine.gallery_df["label_group"].dropna().value_counts()
+    gdf = engine.gallery_df
+    if "has_img" in gdf.columns and "has_txt" in gdf.columns:
+        demo_df = gdf[gdf["has_img"].fillna(False) & gdf["has_txt"].fillna(False)]
+        if len(demo_df) > 0:
+            gdf = demo_df
+    if "label_group" in gdf.columns:
+        vc = gdf["label_group"].dropna().value_counts()
         valid_groups = vc[vc >= 2].index
         if len(valid_groups) > 0:
-            sample = engine.gallery_df[engine.gallery_df["label_group"].isin(valid_groups)].sample(1).iloc[0]
+            sample = gdf[gdf["label_group"].isin(valid_groups)].sample(1).iloc[0]
             grp = sample["label_group"]
             return {
                 "posting_id": str(sample["posting_id"]),
+                "source": str(sample["source"]) if "source" in sample and sample["source"] else "shopee",
                 "title": str(sample["title"]),
                 "image": str(sample["image"]),
                 "label_group": int(grp) if isinstance(grp, (int, np.integer, float)) else str(grp),
                 "group_size": int(vc[grp]),
             }
-    sample = engine.gallery_df.sample(1).iloc[0]
+    sample = gdf.sample(1).iloc[0]
     return {
         "posting_id": str(sample["posting_id"]),
         "title": str(sample["title"]),
@@ -244,6 +267,7 @@ def get_status():
     k_top = engine.cfg.get("k_top", 30)
     return {
         "gallery_size": int(len(engine.gallery_df)),
+        "source_counts": {str(k): int(v) for k, v in engine.gallery_df["source"].fillna("shopee").value_counts().items()} if "source" in engine.gallery_df.columns else {"shopee": int(len(engine.gallery_df))},
         "total_images": _TOTAL_IMAGES,
         "total_datasets": len(_PUBLIC_DATASETS),
         "device": engine.device.upper(),
