@@ -62,8 +62,11 @@ def extract_attributes(title: str) -> dict:
     for attr_name, pattern in _ATTR_PATTERNS.items():
         matches = pattern.findall(clean)
         if matches:
-            val, unit = float(matches[0][0]), matches[0][1]
-            attrs[attr_name] = round(val * UNIT_CONVERSION[attr_name][unit], 4)
+            vals = sorted({round(float(v) * UNIT_CONVERSION[attr_name][u], 4) for v, u in matches})
+            attrs[attr_name] = vals[0]
+            attrs[f"{attr_name}_all"] = vals
+        else:
+            attrs[f"{attr_name}_all"] = []
 
     for tok in re.findall(r"[a-z0-9\-]+", clean):
         if tok in TIERS:

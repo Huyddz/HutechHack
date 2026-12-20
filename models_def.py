@@ -61,9 +61,26 @@ def _strip_accents(text: str) -> str:
     return unicodedata.normalize("NFC", stripped).replace("đ", "d").replace("Đ", "D")
 
 
+def compare_num_sets(vals_u, vals_v, tol: float = 0.02) -> int:
+    """Tri-state comparison over sets of numeric values: +1 if any pair matches, -1 if disjoint, 0 if missing."""
+    su = [float(x) for x in (vals_u or ()) if x is not None and not (isinstance(x, float) and x != x)]
+    sv = [float(x) for x in (vals_v or ()) if x is not None and not (isinstance(x, float) and x != x)]
+    if not su or not sv:
+        return 0
+    for a in su:
+        for b in sv:
+            if abs(a - b) / max(abs(a), abs(b), 1e-9) <= tol:
+                return 1
+    return -1
+
+
 def parse_attributes_dict(title: str) -> dict:
     if not title or not str(title).strip():
-        return {"storage": None, "weight": None, "volume": None, "pack": None, "tiers": set(), "model_codes": set()}
+        return {
+            "storage": None, "weight": None, "volume": None, "pack": None,
+            "storage_all": [], "weight_all": [], "volume_all": [], "pack_all": [],
+            "tiers": set(), "model_codes": set(),
+        }
     clean = re.sub(
         r"(\d+(?:\.\d+)?)(gb|tb|mb|kg|gr|gram|g|ml|l|pcs|pc|pack|isi|box|cm|mm)\b",
         lambda m: m.group(0) if m.group(0) in ("4g", "5g") else f"{m.group(1)} {m.group(2)}",
@@ -73,7 +90,11 @@ def parse_attributes_dict(title: str) -> dict:
     for k, umap in UNIT_MAP.items():
         m = re.findall(rf"(\d+(?:\.\d+)?)\s*({'|'.join(umap.keys())})\b", clean)
         if m:
-            res[k] = round(float(m[0][0]) * umap[m[0][1]], 3)
+            vals = sorted({round(float(v) * umap[u], 3) for v, u in m})
+            res[k] = vals[0]
+            res[f"{k}_all"] = vals
+        else:
+            res[f"{k}_all"] = []
 
     tokens = re.findall(r"[a-z0-9\-]+", clean)
     res["tiers"] = {t for t in tokens if t in TIERS}
