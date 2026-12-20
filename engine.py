@@ -1,4 +1,5 @@
 import json
+import os
 import faiss
 import imagehash
 import joblib
@@ -8,10 +9,9 @@ import pandas as pd
 import torch
 from PIL import Image
 from scipy.sparse import hstack, load_npz
-from torchvision import transforms
 from transformers import AutoTokenizer
 
-from models_def import ShopeeImageNet, ShopeeTextNet, parse_attributes_dict
+from models_def import ShopeeImageNet, ShopeeTextNet, compare_num_sets, get_img_transform, parse_attributes_dict
 
 
 class ProductMatchEngine:
@@ -29,23 +29,42 @@ class ProductMatchEngine:
         self.idx_img = faiss.read_index(f"{art_dir}/gallery_img.faiss")
         self.idx_txt = faiss.read_index(f"{art_dir}/gallery_txt.faiss")
 
-        has_attr_cols = all(
+        has_set_cols = all(
             c in self.gallery_df.columns
-            for c in ("storage", "weight", "volume", "pack", "tiers", "model_codes")
+            for c in ("storage_all", "weight_all", "volume_all", "pack_all", "tiers", "model_codes")
         )
-        if has_attr_cols:
+        if has_set_cols:
+            def _to_floats(v):
+                if isinstance(v, str) and v:
+                    return [float(x) for x in v.split("|") if x]
+                if isinstance(v, (list, tuple, set, np.ndarray)):
+                    return [float(x) for x in v if x is not None and not pd.isna(x)]
+                return []
+
+            def _to_strs(v):
+                if isinstance(v, str) and v:
+                    return set(v.split("|"))
+                if isinstance(v, (list, tuple, set, np.ndarray)):
+                    return set(v)
+                return set()
+
             self.gallery_attrs = [
                 {
-                    "storage": r.storage,
-                    "weight": r.weight,
-                    "volume": r.volume,
-                    "pack": r.pack,
-                    "tiers": set(r.tiers.split("|")) if isinstance(r.tiers, str) and r.tiers else (set(r.tiers) if isinstance(r.tiers, (list, set, tuple)) else set()),
-                    "model_codes": set(r.model_codes.split("|")) if isinstance(r.model_codes, str) and r.model_codes else (set(r.model_codes) if isinstance(r.model_codes, (list, set, tuple)) else set()),
+                    "storage": r.storage if hasattr(r, "storage") else None,
+                    "weight": r.weight if hasattr(r, "weight") else None,
+                    "volume": r.volume if hasattr(r, "volume") else None,
+                    "pack": r.pack if hasattr(r, "pack") else None,
+                    "storage_all": _to_floats(r.storage_all),
+                    "weight_all": _to_floats(r.weight_all),
+                    "volume_all": _to_floats(r.volume_all),
+                    "pack_all": _to_floats(r.pack_all),
+                    "tiers": _to_strs(r.tiers),
+                    "model_codes": _to_strs(r.model_codes),
                 }
                 for r in self.gallery_df.itertuples()
             ]
         else:
+            # Parse full multi-value numeric sets from titles for v1/v2 backward compatibility
             self.gallery_attrs = [
                 parse_attributes_dict(t)
                 for t in self.gallery_df["title"].fillna("").astype(str).tolist()
@@ -57,11 +76,12 @@ class ProductMatchEngine:
                 if ph:
                     self.phash_map.setdefault(ph, []).append(idx)
 
-        self.img_tfms = transforms.Compose([
-            transforms.Resize((self.cfg["img_size"], self.cfg["img_size"])),
-            transforms.ToTensor(),
-            transforms.Normalize([0.485, 0.456, 0.406], [0.229, 0.224, 0.225]),
-        ])
+        self.img_tfms = get_img_transform(
+            self.cfg["img_model_name"],
+            self.cfg["img_size"],
+            self.cfg.get("img_norm_mean"),
+            self.cfg.get("img_norm_std"),
+        )
         self.img_model = ShopeeImageNet(self.cfg["img_model_name"], self.cfg["emb_dim"]).to(self.device)
         self.img_model.load_state_dict(torch.load(f"{art_dir}/img_model_fold0.pt", map_location=self.device), strict=False)
         self.img_model.eval()
@@ -73,11 +93,14 @@ class ProductMatchEngine:
 
         self.tfidf_vecs = joblib.load(f"{art_dir}/tfidf_vectorizers.joblib")
         self.reranker = lgb.Booster(model_file=f"{art_dir}/lgb_reranker_best.txt")
+        self.cb_reranker = None
+        cb_path = f"{art_dir}/cb_reranker_best.cbm"
+        if os.path.exists(cb_path):
+            from catboost import CatBoostClassifier
 
-    def _compare_num(self, a, b, tol: float = 0.02) -> int:
-        if a is None or pd.isna(a) or b is None or pd.isna(b):
-            return 0
-        return 1 if abs(float(a) - float(b)) / max(float(a), float(b), 1e-9) <= tol else -1
+            cb = CatBoostClassifier()
+            cb.load_model(cb_path)
+            self.cb_reranker = cb
 
     def _hamming_hex(self, h1: str, h2: str) -> int:
         try:
@@ -156,10 +179,10 @@ class ProductMatchEngine:
             g_phash = str(g_row["image_phash"]) if "image_phash" in g_row and pd.notna(g_row["image_phash"]) else ""
             h_dist = self._hamming_hex(q_phash, g_phash) if (has_img and g_phash) else np.nan
 
-            p_stor = self._compare_num(q_attrs["storage"], g_attr["storage"])
-            p_weig = self._compare_num(q_attrs["weight"], g_attr["weight"])
-            p_vol = self._compare_num(q_attrs["volume"], g_attr["volume"])
-            p_pack = self._compare_num(q_attrs["pack"], g_attr["pack"])
+            p_stor = compare_num_sets(q_attrs["storage_all"], g_attr["storage_all"])
+            p_weig = compare_num_sets(q_attrs["weight_all"], g_attr["weight_all"])
+            p_vol = compare_num_sets(q_attrs["volume_all"], g_attr["volume_all"])
+            p_pack = compare_num_sets(q_attrs["pack_all"], g_attr["pack_all"])
 
             tu, tv = q_attrs["tiers"], g_attr["tiers"]
             tier_conflict = int(bool(tu) and bool(tv) and tu != tv)
@@ -199,6 +222,8 @@ class ProductMatchEngine:
 
         feat_df = pd.DataFrame(rows)[self.cfg["feature_cols"]]
         probs = self.reranker.predict(feat_df)
+        if self.cb_reranker is not None:
+            probs = 0.6 * np.asarray(probs) + 0.4 * self.cb_reranker.predict_proba(feat_df)[:, 1]
 
         matches, rejected = [], []
         for prob, (_, g_row, s_img, s_txt, s_tfidf, n_match, n_conf) in zip(probs, meta_info):

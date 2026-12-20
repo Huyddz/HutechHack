@@ -4,14 +4,38 @@ import timm
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+from torchvision import transforms
 from transformers import AutoConfig, AutoModel
 
 
+def is_hf_siglip(model_name: str) -> bool:
+    return "siglip" in model_name.lower() and "/" in model_name
+
+
+def get_img_transform(model_name: str, img_size: int, norm_mean=None, norm_std=None):
+    if norm_mean is None or norm_std is None:
+        if is_hf_siglip(model_name):
+            norm_mean, norm_std = [0.5, 0.5, 0.5], [0.5, 0.5, 0.5]
+        else:
+            norm_mean, norm_std = [0.485, 0.456, 0.406], [0.229, 0.224, 0.225]
+    return transforms.Compose([
+        transforms.Resize((img_size, img_size)),
+        transforms.ToTensor(),
+        transforms.Normalize(norm_mean, norm_std),
+    ])
+
+
 class ShopeeImageNet(nn.Module):
-    def __init__(self, model_name: str, emb_dim: int):
+    def __init__(self, model_name: str, emb_dim: int, pretrained: bool = False):
         super().__init__()
-        self.backbone = timm.create_model(model_name, pretrained=False, num_classes=0)
-        in_features = self.backbone.num_features
+        self.is_hf_siglip = is_hf_siglip(model_name)
+        if self.is_hf_siglip:
+            base = AutoModel.from_pretrained(model_name) if pretrained else AutoModel.from_config(AutoConfig.from_pretrained(model_name))
+            self.vision = base.vision_model
+            in_features = self.vision.config.hidden_size
+        else:
+            self.backbone = timm.create_model(model_name, pretrained=pretrained, num_classes=0)
+            in_features = self.backbone.num_features
         self.neck = nn.Sequential(
             nn.Linear(in_features, emb_dim, bias=False),
             nn.BatchNorm1d(emb_dim),
@@ -20,7 +44,8 @@ class ShopeeImageNet(nn.Module):
 
     @torch.no_grad()
     def extract(self, x: torch.Tensor) -> torch.Tensor:
-        return F.normalize(self.neck(self.backbone(x)), dim=1)
+        feats = self.vision(pixel_values=x).pooler_output if self.is_hf_siglip else self.backbone(x)
+        return F.normalize(self.neck(feats), dim=1)
 
 
 class ShopeeTextNet(nn.Module):
@@ -88,9 +113,13 @@ def parse_attributes_dict(title: str) -> dict:
     )
     res = {"storage": None, "weight": None, "volume": None, "pack": None}
     for k, umap in UNIT_MAP.items():
-        m = re.findall(rf"(\d+(?:\.\d+)?)\s*({'|'.join(umap.keys())})\b", clean)
-        if m:
-            vals = sorted({round(float(v) * umap[u], 3) for v, u in m})
+        pat = rf"(\d+(?:\.\d+)?)\s*({'|'.join(umap.keys())})\b"
+        vals = sorted({
+            round(float(m.group(1)) * umap[m.group(2)], 3)
+            for m in re.finditer(pat, clean)
+            if m.group(0) not in ("4g", "5g")
+        })
+        if vals:
             res[k] = vals[0]
             res[f"{k}_all"] = vals
         else:

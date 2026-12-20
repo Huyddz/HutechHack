@@ -12,12 +12,11 @@ import pandas as pd
 import torch
 from PIL import Image
 from scipy.sparse import hstack
-from torchvision import transforms
 from transformers import AutoTokenizer
 
-from models_def import ShopeeImageNet, ShopeeTextNet, parse_attributes_dict
+from models_def import ShopeeImageNet, ShopeeTextNet, compare_num_sets, get_img_transform, parse_attributes_dict
 from src.stage2_retrieval.candidate_gen import build_phash_lookup, sparse_cosine_top_k
-from src.stage3_rerank.feat_eng import compare_numeric_attr, jaccard
+from src.stage3_rerank.feat_eng import jaccard
 from src.stage4_graph.post_process import graph_post_process
 
 
@@ -66,11 +65,12 @@ def predict_dataset(
     E_tfidf = hstack([vecs["word"].transform(titles), vecs["char"].transform(titles)]).tocsr()
 
     # 2. Encode Images (graceful fallback for missing/corrupt images)
-    img_tfms = transforms.Compose([
-        transforms.Resize((cfg["img_size"], cfg["img_size"])),
-        transforms.ToTensor(),
-        transforms.Normalize([0.485, 0.456, 0.406], [0.229, 0.224, 0.225]),
-    ])
+    img_tfms = get_img_transform(
+        cfg["img_model_name"],
+        cfg["img_size"],
+        cfg.get("img_norm_mean"),
+        cfg.get("img_norm_std"),
+    )
     img_model = ShopeeImageNet(cfg["img_model_name"], cfg["emb_dim"]).to(device)
     img_model.load_state_dict(torch.load(f"{art_dir}/img_model_fold0.pt", map_location=device), strict=False)
     img_model.eval()
@@ -143,7 +143,7 @@ def predict_dataset(
             h_dist = (int(phashes[u], 16) ^ int(phashes[v], 16)).bit_count() if (both_img and phashes[u] and phashes[v]) else np.nan
 
             au, av = attrs[u], attrs[v]
-            tri = [compare_numeric_attr(au[k], av[k]) for k in ("storage", "weight", "volume", "pack")]
+            tri = [compare_num_sets(au[f"{k}_all"], av[f"{k}_all"]) for k in ("storage", "weight", "volume", "pack")]
             tier_conf = int(bool(au["tiers"]) and bool(av["tiers"]) and au["tiers"] != av["tiers"])
             code_jacc = jaccard(au["model_codes"], av["model_codes"])
             code_conf = int(bool(au["model_codes"]) and bool(av["model_codes"]) and code_jacc == 0.0)
@@ -167,15 +167,23 @@ def predict_dataset(
 
     directed_preds, conflicts = {}, set()
     if rows:
+        feat_df = pd.DataFrame(rows)[cfg["feature_cols"]]
         reranker = lgb.Booster(model_file=f"{art_dir}/lgb_reranker_best.txt")
-        probs = reranker.predict(pd.DataFrame(rows)[cfg["feature_cols"]])
+        probs = np.asarray(reranker.predict(feat_df))
+        cb_path = f"{art_dir}/cb_reranker_best.cbm"
+        if os.path.exists(cb_path):
+            from catboost import CatBoostClassifier
+
+            cb = CatBoostClassifier()
+            cb.load_model(cb_path)
+            probs = 0.6 * probs + 0.4 * cb.predict_proba(feat_df)[:, 1]
         for (pu, pv, n_conf), p in zip(pair_meta, probs):
             directed_preds[(pu, pv)] = float(p)
             if n_conf >= 1:
                 conflicts.add((min(pu, pv), max(pu, pv)))
 
-    # 5. Graph Post-Processing + Conflict Pruning
-    pred_groups = graph_post_process(directed_preds, conflicts, pids, tau=tau)
+    # 5. Graph Post-Processing + Conflict Pruning (+ isolated fallback when configured)
+    pred_groups = graph_post_process(directed_preds, conflicts, pids, tau=tau, tau_soft=cfg.get("tau_soft"))
     out_df = pd.DataFrame({
         "posting_id": pids,
         "matches": [" ".join(sorted(pred_groups[pid])) for pid in pids],

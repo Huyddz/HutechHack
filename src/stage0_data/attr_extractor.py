@@ -60,9 +60,12 @@ def extract_attributes(title: str) -> dict:
     }
 
     for attr_name, pattern in _ATTR_PATTERNS.items():
-        matches = pattern.findall(clean)
-        if matches:
-            vals = sorted({round(float(v) * UNIT_CONVERSION[attr_name][u], 4) for v, u in matches})
+        vals = sorted({
+            round(float(m.group(1)) * UNIT_CONVERSION[attr_name][m.group(2)], 4)
+            for m in pattern.finditer(clean)
+            if m.group(0) not in ("4g", "5g")
+        })
+        if vals:
             attrs[attr_name] = vals[0]
             attrs[f"{attr_name}_all"] = vals
         else:

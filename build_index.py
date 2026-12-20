@@ -9,10 +9,9 @@ import pandas as pd
 import torch
 from PIL import Image
 from scipy.sparse import hstack, save_npz
-from torchvision import transforms
 from transformers import AutoTokenizer
 
-from models_def import ShopeeImageNet, ShopeeTextNet, parse_attributes_dict
+from models_def import ShopeeImageNet, ShopeeTextNet, get_img_transform, parse_attributes_dict
 
 
 def _ensure_attributes(df: pd.DataFrame) -> pd.DataFrame:
@@ -97,11 +96,12 @@ def build_gallery_index(
 
     if os.path.exists(img_dir):
         print("Encoding gallery images...")
-        img_tfms = transforms.Compose([
-            transforms.Resize((cfg["img_size"], cfg["img_size"])),
-            transforms.ToTensor(),
-            transforms.Normalize([0.485, 0.456, 0.406], [0.229, 0.224, 0.225]),
-        ])
+        img_tfms = get_img_transform(
+            cfg["img_model_name"],
+            cfg["img_size"],
+            cfg.get("img_norm_mean"),
+            cfg.get("img_norm_std"),
+        )
         img_model = ShopeeImageNet(cfg["img_model_name"], cfg["emb_dim"]).to(device)
         img_state = torch.load(f"{art_dir}/img_model_fold0.pt", map_location=device)
         img_model.load_state_dict(img_state, strict=False)

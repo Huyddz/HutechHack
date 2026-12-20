@@ -31,6 +31,15 @@ def test_attr_extraction_and_unit_normalization():
     assert compare_numeric_attr(128.0, 256.0, tol=0.02) == -1
     assert compare_numeric_attr(128.0, None) == 0
 
+    from models_def import compare_num_sets, is_hf_siglip, parse_attributes_dict
+    pa = parse_attributes_dict("Cream 500g net (shipping 1200g)")
+    pb = parse_attributes_dict("Cream 500gr")
+    assert pa["weight_all"] == [500.0, 1200.0]
+    assert compare_num_sets(pa["weight_all"], pb["weight_all"]) == 1
+    assert compare_num_sets([500.0], [1000.0]) == -1
+    assert compare_num_sets([], [500.0]) == 0
+    assert is_hf_siglip("google/siglip2-base-patch16-224") and not is_hf_siglip("convnext_small.fb_in22k_ft_in1k")
+
 
 def test_group_split_no_leakage():
     rows = []
@@ -181,15 +190,17 @@ def test_app_trust_boundary_and_corrupt_upload():
     import asyncio
     import io
     from fastapi import HTTPException, UploadFile
+    from starlette.requests import Request
     import app as web_app
 
     assert web_app._safe_image_path("../../etc/passwd") is None
     sample = web_app.get_random_sample()
     assert "posting_id" in sample
 
+    req = Request({"type": "http", "method": "POST", "path": "/api/search", "headers": [], "client": ("127.0.0.1", 12345)})
     bad_file = UploadFile(filename="bad.jpg", file=io.BytesIO(b"corrupt-bytes"))
     with pytest.raises(HTTPException) as exc:
-        asyncio.run(web_app.search_product(title="", sample_image_name="", file=bad_file))
+        asyncio.run(web_app.search_product(req, title="", sample_image_name="", file=bad_file))
     assert exc.value.status_code == 400
 
 
