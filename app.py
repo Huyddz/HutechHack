@@ -18,7 +18,7 @@ from PIL import Image, UnidentifiedImageError
 from engine import ProductMatchEngine
 from predict import predict_dataset
 
-ART_DIR = os.environ.get("PRODUCTMATCH_ART_DIR", "models/productmatch_deploy")
+ART_DIR = os.environ.get("PRODUCTMATCH_ART_DIR", "models/productmatch_deploy_v3")
 IMG_DIR = os.path.realpath(os.environ.get("PRODUCTMATCH_IMG_DIR", "data/raw/multimodal-product-matching-challenge/train_images"))
 API_KEY = os.environ.get("PRODUCTMATCH_API_KEY", "").strip()
 CORS_ORIGINS = [
@@ -238,6 +238,10 @@ def get_random_sample():
 
 @app.get("/api/status")
 def get_status():
+    img_name = str(engine.cfg.get("img_model_name", "")).lower()
+    img_label = "SigLIP2-Base" if "siglip2" in img_name else ("SigLIP" if "siglip" in img_name else "ConvNeXt-Small")
+    reranker_label = "LightGBM + CatBoost" if engine.cb_reranker is not None else "LightGBM"
+    k_top = engine.cfg.get("k_top", 30)
     return {
         "gallery_size": int(len(engine.gallery_df)),
         "total_images": _TOTAL_IMAGES,
@@ -251,10 +255,10 @@ def get_status():
         "security_mode": "Protected" if API_KEY else "Public Demo",
         "auth_required": bool(API_KEY),
         "architecture": {
-            "image_backbone": "ConvNeXt-Small",
+            "image_backbone": img_label,
             "text_backbone": "Multilingual-E5-Base",
-            "reranker": "LightGBM",
-            "retrieval": "FAISS + TF-IDF + pHash",
+            "reranker": reranker_label,
+            "retrieval": f"FAISS + TF-IDF + pHash (K={k_top})",
         },
         "datasets": _PUBLIC_DATASETS,
     }

@@ -30,8 +30,8 @@ def _ensure_attributes(df: pd.DataFrame) -> pd.DataFrame:
 
 
 def build_gallery_index(
-    art_dir: str = "models/productmatch_deploy",
-    data_path: str = "models/productmatch_deploy/train_folds.parquet",
+    art_dir: str = "models/productmatch_deploy_v3",
+    data_path: str = "models/productmatch_deploy_v3/train_folds.parquet",
     img_dir: str = "data/raw/multimodal-product-matching-challenge/train_images",
     fold: int | None = 4,
 ):
@@ -179,8 +179,8 @@ def build_gallery_index(
 
 def main():
     parser = argparse.ArgumentParser(description="Build synchronized fold0 FAISS gallery index.")
-    parser.add_argument("--art-dir", default="models/productmatch_deploy")
-    parser.add_argument("--data-path", default="models/productmatch_deploy/train_folds.parquet")
+    parser.add_argument("--art-dir", default="models/productmatch_deploy_v3")
+    parser.add_argument("--data-path", default="models/productmatch_deploy_v3/train_folds.parquet")
     parser.add_argument("--img-dir", default="data/raw/multimodal-product-matching-challenge/train_images")
     parser.add_argument("--fold", type=int, default=4, help="Fold filter (-1 for all rows).")
     args = parser.parse_args()

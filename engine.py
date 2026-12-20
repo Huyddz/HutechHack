@@ -15,7 +15,7 @@ from models_def import ShopeeImageNet, ShopeeTextNet, compare_num_sets, get_img_
 
 
 class ProductMatchEngine:
-    def __init__(self, art_dir: str = "models/productmatch_deploy"):
+    def __init__(self, art_dir: str = "models/productmatch_deploy_v3"):
         self.art_dir = art_dir
         self.device = "cuda" if torch.cuda.is_available() else "cpu"
 

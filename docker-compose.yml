@@ -6,7 +6,7 @@ services:
     ports:
       - "127.0.0.1:8000:8000"
     environment:
-      PRODUCTMATCH_ART_DIR: models/productmatch_deploy
+      PRODUCTMATCH_ART_DIR: models/productmatch_deploy_v3
       PRODUCTMATCH_IMG_DIR: data/raw/multimodal-product-matching-challenge/train_images
       PRODUCTMATCH_API_KEY: "${PRODUCTMATCH_API_KEY:-}"
       PRODUCTMATCH_CORS_ORIGINS: "${PRODUCTMATCH_CORS_ORIGINS:-http://127.0.0.1:8000,http://localhost:8000,null}"

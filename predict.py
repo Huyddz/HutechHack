@@ -23,7 +23,7 @@ from src.stage4_graph.post_process import graph_post_process
 def predict_dataset(
     data_path: str,
     img_dir: str,
-    art_dir: str = "models/productmatch_deploy",
+    art_dir: str = "models/productmatch_deploy_v3",
     out_path: str = "submission.csv",
     top_k: int = 30,
     tau: float | None = None,
@@ -197,7 +197,7 @@ def main():
     parser = argparse.ArgumentParser(description="Batch end-to-end prediction for ProductMatch.")
     parser.add_argument("--data-path", default="data/raw/multimodal-product-matching-challenge/test.csv")
     parser.add_argument("--img-dir", default="data/raw/multimodal-product-matching-challenge/test_images")
-    parser.add_argument("--art-dir", default="models/productmatch_deploy")
+    parser.add_argument("--art-dir", default="models/productmatch_deploy_v3")
     parser.add_argument("--out", default="submission.csv")
     parser.add_argument("--top-k", type=int, default=30)
     parser.add_argument("--tau", type=float, default=None)

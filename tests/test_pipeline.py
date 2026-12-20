@@ -138,7 +138,7 @@ def test_ablation_synthetic_smoke():
 
 
 def test_unseen_csv_dataset_build_and_search(tmp_path):
-    deploy_dir = Path("models/productmatch_deploy")
+    deploy_dir = Path("models/productmatch_deploy_v3")
     if not (deploy_dir / "img_model_fold0.pt").exists():
         pytest.skip("Pretrained deploy artifacts not present")
 
@@ -156,11 +156,13 @@ def test_unseen_csv_dataset_build_and_search(tmp_path):
     for fname in (
         "system_config.json",
         "lgb_reranker_best.txt",
+        "cb_reranker_best.cbm",
         "tfidf_vectorizers.joblib",
         "img_model_fold0.pt",
         "txt_model_fold0.pt",
     ):
-        (art_dir / fname).symlink_to((deploy_dir / fname).resolve())
+        if (deploy_dir / fname).exists():
+            (art_dir / fname).symlink_to((deploy_dir / fname).resolve())
 
     img_dir = tmp_path / "imgs"
     img_dir.mkdir()
@@ -183,7 +185,7 @@ def test_unseen_csv_dataset_build_and_search(tmp_path):
 
 
 def test_app_trust_boundary_and_corrupt_upload():
-    deploy_dir = Path("models/productmatch_deploy")
+    deploy_dir = Path("models/productmatch_deploy_v3")
     if not (deploy_dir / "gallery.parquet").exists():
         pytest.skip("Built gallery index not present")
 
@@ -215,7 +217,7 @@ def test_vietnamese_accent_robustness_and_batch_predict(tmp_path):
     assert a_stage0["weight"] == a_stage0_no["weight"] == 1000.0
     assert a_stage0["storage"] == 128.0
 
-    deploy_dir = Path("models/productmatch_deploy")
+    deploy_dir = Path("models/productmatch_deploy_v3")
     if not (deploy_dir / "img_model_fold0.pt").exists():
         pytest.skip("Pretrained deploy artifacts not present")
 

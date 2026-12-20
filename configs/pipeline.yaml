@@ -4,9 +4,9 @@ n_folds: 5
 paths:
   raw_csv: data/raw/multimodal-product-matching-challenge/train.csv
   raw_images_dir: data/raw/multimodal-product-matching-challenge/train_images
-  folds_parquet: models/productmatch_deploy/train_folds.parquet
+  folds_parquet: models/productmatch_deploy_v3/train_folds.parquet
   attributes_parquet: data/processed/attributes.parquet
-  artifacts_dir: models/productmatch_deploy
+  artifacts_dir: models/productmatch_deploy_v3
 
 stage0:
   attr_tol: 0.02
@@ -18,8 +18,8 @@ stage1:
   k_sub: 3
   arcface_s: 30.0
   arcface_m: 0.4
-  img_size: 256
-  image_backbone: convnext_small.fb_in22k_ft_in1k
+  img_size: 224
+  image_backbone: google/siglip2-base-patch16-224
   text_backbone: intfloat/multilingual-e5-base
   epochs: 8
   batch_size: 32
@@ -30,8 +30,8 @@ stage2:
   qe_k: 3
   qe_alpha: 3.0
   qe_tau: 0.75
-  K_img: 30
-  K_txt: 30
+  K_img: 50
+  K_txt: 50
   K_tfidf: 20
   phash_max_hamming: 4
 
@@ -50,5 +50,5 @@ stage4:
   tau_min: 0.30
   tau_max: 0.85
   tau_steps: 23
-  tau_soft: 0.45
-  best_tau: 0.74
+  tau_soft: 0.35
+  best_tau: 0.80

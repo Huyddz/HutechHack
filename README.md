@@ -1,6 +1,6 @@
 # ProductMatch
 
-Hệ thống **Đối sánh Sản phẩm Đa phương thức Có Nhận thức Thuộc tính** (*Attribute-Aware Multimodal Entity Resolution*), kết hợp biểu diễn sâu (ConvNeXt + multilingual-e5), truy xuất đa kênh (FAISS + TF-IDF + pHash), xếp hạng lại bằng LightGBM có ràng buộc thuộc tính 3 trạng thái và hậu xử lý đồ thị chống sáp nhập nhầm.
+Hệ thống **Đối sánh Sản phẩm Đa phương thức Có Nhận thức Thuộc tính** (*Attribute-Aware Multimodal Entity Resolution*), kết hợp biểu diễn sâu (**SigLIP2-Base** + **multilingual-e5-base**, không gian 512-d ArcFace), truy xuất đa kênh (**FAISS** + **TF-IDF** + **pHash**, `K=50`), xếp hạng lại bằng **LightGBM + CatBoost ensemble** có ràng buộc thuộc tính 3 trạng thái dạng tập hợp và hậu xử lý đồ thị chống sáp nhập nhầm (`tau_soft = 0.35`).
 
 ## Khởi chạy nhanh (1 bước)
 
@@ -23,7 +23,15 @@ docker run --rm -p 8000:8000 productmatch
 
 1. **Đối sánh sản phẩm:** Kéo thả ảnh và/hoặc nhập tiêu đề (hoặc chọn mẫu ngẫu nhiên từ Gallery). Hỗ trợ công tắc giả lập thiếu ảnh/thiếu text, thanh trượt chỉnh ngưỡng $\tau$ trực tiếp, hiển thị thuộc tính trích xuất chuẩn hóa (`GB`, `g`, `ml`, `pack`, `tiers`, `model_codes`), danh sách **Trùng khớp** và **Ứng viên bị loại** do mâu thuẫn thuộc tính.
 2. **Xử lý hàng loạt:** Tải lên tệp `.csv` hoặc `.parquet` ngay trên trình duyệt để chạy toàn bộ pipeline 5 tầng và tự động tải về `submission.csv` (`posting_id,matches`).
-3. **Hệ thống & Dữ liệu:** Theo dõi trạng thái Gallery Index, cấu hình mô hình đang nạp (`val_f1_clean = 0.8837`, `best_tau = 0.74`), thiết bị suy luận và danh sách bộ dữ liệu sẵn sàng.
+3. **Hệ thống & Dữ liệu:** Theo dõi trạng thái **Full Gallery** (`27.188` SP), cấu hình mô hình đang nạp (`val_f1_clean = 0.8629`, `best_tau = 0.80`), thiết bị suy luận và danh sách bộ dữ liệu sẵn sàng.
+
+## So sánh thông số các phiên bản
+
+| Phiên bản | Image Backbone | Gallery | `K_top` | Reranker | `tau` (Fold 3) | Val F1 (Fold 3) | Fold 4 `clean` F1 (P / R) | Fold 4 `no_img` F1 | Fold 4 `no_txt` F1 |
+|---|---|---:|---:|---|---:|---:|---|---:|---:|
+| v1 | `convnext_small` (`256px`) | 5.424 | 30 | LightGBM | 0.740 | **0.8837** | — | — | — |
+| v2 | `convnext_small` (`256px`) | 5.424 | 30 | LightGBM | 0.530 | 0.8660 | **0.8577** (0.8490 / 0.6872) | **0.7998** | **0.7907** |
+| **v3 (Live)** | `siglip2-base-patch16-224` (`224px`) | **27.188** | **50** | **LGB (0.6) + CB (0.4)** | 0.800 (`tau_soft=0.35`) | 0.8629 | 0.8369 (0.8338 / 0.6316) | 0.7913 | 0.6877 |
 
 ## Kiến trúc 5 tầng
 
@@ -33,10 +41,11 @@ docker run --rm -p 8000:8000 productmatch
 │   ├── raw/                     # Dữ liệu gốc (Shopee, dataset_huy: PriceRunner & ProMaPen)
 │   ├── processed/               # Parquet chuẩn hóa phục vụ huấn luyện tăng cường
 │   └── artifacts/               # Artifacts trung gian (.npy, .faiss, .parquet)
-├── models/productmatch_deploy/  # Trọng số fold0, LightGBM, TF-IDF & Gallery Index
+├── models/productmatch_deploy_v3/ # Trọng số fold0 (SigLIP2+E5), LGB+CB, TF-IDF & Full Gallery (27.188 SP)
+├── kaggle/train_v3_full_gallery.py # Script hợp nhất 1 lượt chạy trên Kaggle GPU
 ├── src/
 │   ├── stage0_data/             # StratifiedGroupKFold, chuẩn hóa thuộc tính, noise, metrics
-│   ├── stage1_encoders/         # Sub-center ArcFace, ConvNeXt, E5, Word+Char TF-IDF
+│   ├── stage1_encoders/         # Sub-center ArcFace, SigLIP2/ConvNeXt, E5, Word+Char TF-IDF
 │   ├── stage2_retrieval/        # α-Query Expansion, FAISS + pHash multi-channel union
 │   ├── stage3_rerank/           # Tri-state attrs, neighborhood feats, AA-HNM, dropout, GBDT
 │   └── stage4_graph/            # Reciprocal averaging & Conflict-Aware edge pruning
