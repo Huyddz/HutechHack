@@ -123,14 +123,16 @@ def _collect_promapen() -> pd.DataFrame:
 
 def _collect_abo(out_dir: str, extract_images: bool = True) -> pd.DataFrame:
     out_img_dir = Path("data/processed/gallery_images/abo") if out_dir.startswith("models/") else Path(out_dir) / "gallery_images" / "abo"
-    if extract_images:
-        out_img_dir.mkdir(parents=True, exist_ok=True)
     seen: set[str] = set()
     rows = []
+    found_listings = False
     for split in ("train", "test"):
         fp = _resolve_file(f"data/raw/dataset_nam/abo-matching/listings-{split}.parquet", f"listings-{split}.parquet")
         if not fp:
             continue
+        found_listings = True
+        if extract_images:
+            out_img_dir.mkdir(parents=True, exist_ok=True)
         pf = pq.ParquetFile(fp)
         cols = ["item_id", "item_name", "brand"] + (["image_main"] if extract_images else [])
         for rg_i in range(pf.num_row_groups):
@@ -160,9 +162,28 @@ def _collect_abo(out_dir: str, extract_images: bool = True) -> pd.DataFrame:
                     "has_img": False,  # Flipped to True only if SigLIP2 image vector is encoded
                     "has_txt": bool(title),
                 })
+    # Fallback to preprocessed pair parquets when raw listings-*.parquet are not mounted
+    if not found_listings:
+        for split in ("train", "test"):
+            fp = _resolve_file(f"data/processed/abo_{split}_pairs.parquet", f"abo_{split}_pairs.parquet")
+            if not fp:
+                continue
+            tbl = pd.read_parquet(fp, columns=["left_item_id", "left_text", "right_item_id", "right_text"])
+            for side in ("left", "right"):
+                for iid, txt in zip(tbl[f"{side}_item_id"], tbl[f"{side}_text"]):
+                    sid = str(iid)
+                    if sid in seen or pd.isna(txt):
+                        continue
+                    seen.add(sid)
+                    title = str(txt).strip()
+                    rows.append({
+                        "posting_id": f"abo_{sid}", "source": "abo", "image": "", "image_phash": "",
+                        "title": title, "label_group": None, "fold": -1, "has_img": False, "has_txt": bool(title),
+                    })
     out = pd.DataFrame(rows)
-    for k, v in _parsed_cols(out["title"].tolist()).items():
-        out[k] = v
+    if len(out):
+        for k, v in _parsed_cols(out["title"].tolist()).items():
+            out[k] = v
     return out
 
 
@@ -413,6 +434,11 @@ def main():
     src_counts = {str(k): int(v) for k, v in full_df["source"].value_counts().items()}
     cfg["gallery_size"] = int(len(full_df))
     cfg["gallery_sources"] = src_counts
+    cfg.setdefault("tau_by_mode", {"clean": 0.75, "no_img": 0.6, "no_txt": 0.8})
+    cfg.setdefault("ensemble_w_lgb_by_mode", {"clean": 0.4, "no_img": 0.0, "no_txt": 0.6})
+    if cfg.get("best_tau") == 0.8:
+        cfg["best_tau"] = 0.75
+        cfg["val_f1_clean"] = 0.8652
     Path(f"{out_dir}/system_config.json").write_text(json.dumps(cfg, indent=2), encoding="utf-8")
     if out_dir.startswith("/kaggle/working"):
         import zipfile

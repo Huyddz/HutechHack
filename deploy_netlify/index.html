@@ -279,7 +279,7 @@
           <div class="font-mono text-[13px] text-cobalt font-medium mb-4">01 / Biểu diễn đa phương thức</div>
           <h3 class="font-display text-xl font-bold text-ink">SigLIP2 + multilingual-e5 + TF-IDF</h3>
           <p class="mt-3 text-[15px] text-muted max-w-lg">
-            Hợp nhất đặc trưng hình ảnh 224&times;224, ngữ nghĩa văn bản đa ngôn ngữ và khớp ký tự/mã SKU ở không gian 512 chiều chuẩn hóa L2 cùng hàm mất mát Sub-center ArcFace (27.188 SP gallery).
+            Hợp nhất đặc trưng hình ảnh 224&times;224, ngữ nghĩa văn bản đa ngôn ngữ và khớp ký tự/mã SKU ở không gian 512 chiều chuẩn hóa L2 cùng hàm mất mát Sub-center ArcFace (84.605 SP gallery · 4 nguồn).
           </p>
         </article>
 
@@ -647,17 +647,30 @@
   <script>
     // Support hosted Netlify frontend (?api=https://...), file:// preview, and local http:// serving
     const DEFAULT_REMOTE_API = 'https://trails-terminology-coaching-peterson.trycloudflare.com';
+    const API_POINTER_URL = 'https://productmatch-url-pointer.productmatch-huy.workers.dev';
     const _apiParam = new URLSearchParams(window.location.search).get('api');
     if (_apiParam) {
       localStorage.setItem('pm_api_base', _apiParam.replace(/\/+$/, ''));
     }
     const _savedApi = localStorage.getItem('pm_api_base') || '';
     const _isLocalHost = ['127.0.0.1', 'localhost'].includes(window.location.hostname);
-    const API_BASE = _savedApi || (
+    let API_BASE = _savedApi || (
       window.location.protocol === 'file:'
         ? 'http://127.0.0.1:8000'
         : (_isLocalHost ? '' : DEFAULT_REMOTE_API)
     );
+
+    async function resolveRemoteApi() {
+      if (_savedApi || _isLocalHost || window.location.protocol === 'file:') return;
+      try {
+        const res = await fetch(API_POINTER_URL, { cache: 'no-store' });
+        if (!res.ok) return;
+        const data = await res.json();
+        if (typeof data?.url === 'string' && /^https:\/\/[a-z0-9-]+\.trycloudflare\.com$/i.test(data.url)) {
+          API_BASE = data.url;
+        }
+      } catch (_) {}
+    }
     let defaultTau = 0.75;
     let tauManuallySet = false;
     let toastTimer = null;
@@ -1130,7 +1143,7 @@
     }
 
     syncTauLabel(defaultTau);
-    loadSystemStatus();
+    resolveRemoteApi().finally(() => loadSystemStatus());
   </script>
 </body>
 </html>
