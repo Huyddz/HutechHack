@@ -129,7 +129,7 @@ EOF
     echo "Stopped services"
     ;;
   url)
-    grep -hoE 'https://[a-zA-Z0-9-]+\.trycloudflare\.com' "${LOG_DIR}/cloudflared.err.log" "${LOG_DIR}/cloudflared.log" 2>/dev/null | tail -n 1 || echo "no tunnel url yet"
+    grep -hoE 'https://[a-zA-Z0-9-]+\.trycloudflare\.com' "$HOME/.config/productmatch/logs/cloudflared.err.log" "$HOME/.config/productmatch/logs/cloudflared.log" "${LOG_DIR}/cloudflared.err.log" "${LOG_DIR}/cloudflared.log" 2>/dev/null | tail -n 1 || echo "no tunnel url yet"
     ;;
   status)
     echo "=== ${API_LABEL} ==="
@@ -138,6 +138,8 @@ EOF
     launchctl print "gui/$(id -u)/${TUNNEL_LABEL}" 2>/dev/null | grep -E "state =|pid =" | head -n 4 || echo "not loaded"
     echo "=== ${SYNC_LABEL} ==="
     launchctl print "gui/$(id -u)/${SYNC_LABEL}" 2>/dev/null | grep -E "state =|runs =" | head -n 4 || echo "not loaded"
+    echo "=== com.productmatch.keepawake ==="
+    launchctl print "gui/$(id -u)/com.productmatch.keepawake" 2>/dev/null | grep -E "state =|pid =" | head -n 4 || echo "not loaded"
     ;;
   *)
     echo "Usage: ./service.sh {install|restart|stop|status|url|sync-url}" >&2

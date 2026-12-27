@@ -40,6 +40,10 @@ def test_attr_extraction_and_unit_normalization():
     assert compare_num_sets([], [500.0]) == 0
     assert is_hf_siglip("google/siglip2-base-patch16-224") and not is_hf_siglip("convnext_small.fb_in22k_ft_in1k")
 
+    from models_def import decode_bytes_literal, normalize_search_text
+    assert decode_bytes_literal("b\"JOHNSON'S Baby Powder 300 gr\"") == "JOHNSON'S Baby Powder 300 gr"
+    assert normalize_search_text("Smartwacth M4 Smart Watch blutooth chager") == "smartwatch M4 smartwatch bluetooth charger"
+
 
 def test_group_split_no_leakage():
     rows = []

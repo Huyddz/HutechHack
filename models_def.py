@@ -1,3 +1,4 @@
+import ast
 import re
 import unicodedata
 import timm
@@ -84,6 +85,40 @@ def _strip_accents(text: str) -> str:
     nfd = unicodedata.normalize("NFD", text)
     stripped = "".join(c for c in nfd if unicodedata.category(c) != "Mn")
     return unicodedata.normalize("NFC", stripped).replace("đ", "d").replace("Đ", "D")
+
+
+_SEARCH_TYPO_FIXES = (
+    (re.compile(r"\b(?:smart\s+watch|smartwacth|smartwach|smrtwatch)\b", re.I), "smartwatch"),
+    (re.compile(r"\bpower\s+bank\b", re.I), "powerbank"),
+    (re.compile(r"\bflash\s+disk\b", re.I), "flashdisk"),
+    (re.compile(r"\bmemory\s+card\b", re.I), "memorycard"),
+    (re.compile(r"\b(?:blutooth|bluethooth|bluetoth)\b", re.I), "bluetooth"),
+    (re.compile(r"\b(?:hedset|haedset|headet)\b", re.I), "headset"),
+    (re.compile(r"\b(?:chager|chargerr|carger)\b", re.I), "charger"),
+)
+
+
+def decode_bytes_literal(text: str) -> str:
+    """Decode Shopee b\"...\" / b'...' byte-string literals back to clean UTF-8."""
+    if not isinstance(text, str):
+        return ""
+    s = text.strip()
+    if len(s) >= 3 and s[0] == "b" and s[1] in ("'", '"') and s[-1] == s[1]:
+        try:
+            val = ast.literal_eval(s)
+            if isinstance(val, (bytes, bytearray)):
+                return val.decode("utf-8", errors="replace")
+        except Exception:
+            return s[2:-1]
+    return text
+
+
+def normalize_search_text(text: str) -> str:
+    """Normalize mojibake byte literals, spacing variants, and common typos for retrieval."""
+    s = decode_bytes_literal(text)
+    for pat, repl in _SEARCH_TYPO_FIXES:
+        s = pat.sub(repl, s)
+    return re.sub(r"\s+", " ", s).strip()
 
 
 def compare_num_sets(vals_u, vals_v, tol: float = 0.02) -> int:

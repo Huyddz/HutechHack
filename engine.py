@@ -11,7 +11,7 @@ from PIL import Image
 from scipy.sparse import hstack, load_npz
 from transformers import AutoTokenizer
 
-from models_def import ShopeeImageNet, ShopeeTextNet, compare_num_sets, get_img_transform, parse_attributes_dict
+from models_def import ShopeeImageNet, ShopeeTextNet, compare_num_sets, get_img_transform, normalize_search_text, parse_attributes_dict
 
 
 _BYTE_POPCOUNT = np.array([bin(i).count("1") for i in range(256)], dtype=np.uint8)
@@ -163,15 +163,16 @@ class ProductMatchEngine:
             q_img_emb = self.img_model.extract(tensor_img).cpu().numpy().astype(np.float32)
 
         q_txt_emb, q_tfidf = None, None
+        norm_title = normalize_search_text(title) if has_txt else ""
         if has_txt:
-            enc = self.tokenizer("query: " + title.strip(), truncation=True, max_length=64, return_tensors="pt").to(self.device)
+            enc = self.tokenizer("query: " + norm_title, truncation=True, max_length=64, return_tensors="pt").to(self.device)
             q_txt_emb = self.txt_model.extract(enc["input_ids"], enc["attention_mask"]).cpu().numpy().astype(np.float32)
             q_tfidf = hstack([
-                self.tfidf_vecs["word"].transform([title]),
-                self.tfidf_vecs["char"].transform([title]),
+                self.tfidf_vecs["word"].transform([norm_title]),
+                self.tfidf_vecs["char"].transform([norm_title]),
             ]).tocsr()
 
-        q_attrs = parse_attributes_dict(title if has_txt else "")
+        q_attrs = parse_attributes_dict(norm_title if has_txt else "")
 
         if len(self.gallery_df) == 0:
             return {
@@ -292,6 +293,8 @@ class ProductMatchEngine:
             item = {
                 "posting_id": str(g_row["posting_id"]),
                 "source": self._gallery_sources[idx],
+                "category": str(g_row["category"]) if ("category" in g_row and pd.notna(g_row["category"]) and str(g_row["category"])) else None,
+                "brand": str(g_row["brand"]) if ("brand" in g_row and pd.notna(g_row["brand"]) and str(g_row["brand"])) else None,
                 "title": str(g_row["title"]) if pd.notna(g_row["title"]) else "",
                 "image": str(g_row["image"]) if ("image" in g_row and pd.notna(g_row["image"])) else "",
                 "label_group": grp_val,
