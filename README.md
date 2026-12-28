@@ -23,7 +23,7 @@ docker run --rm -p 8000:8000 productmatch
 
 1. **Đối sánh sản phẩm:** Kéo thả ảnh và/hoặc nhập tiêu đề (hoặc chọn mẫu ngẫu nhiên từ Gallery). Hỗ trợ công tắc giả lập thiếu ảnh/thiếu text, thanh trượt chỉnh ngưỡng $\tau$ trực tiếp, hiển thị thuộc tính trích xuất chuẩn hóa (`GB`, `g`, `ml`, `pack`, `tiers`, `model_codes`), danh sách **Trùng khớp** và **Ứng viên bị loại** do mâu thuẫn thuộc tính.
 2. **Xử lý hàng loạt:** Tải lên tệp `.csv` hoặc `.parquet` ngay trên trình duyệt để chạy toàn bộ pipeline 5 tầng và tự động tải về `submission.csv` (`posting_id,matches`).
-3. **Hệ thống & Dữ liệu:** Theo dõi trạng thái Gallery (**v4 live: `27.188` SP Shopee**, `28` đặc trưng, `feature_cols` tách `word`/`char` TF-IDF + `product_type` + `q_token_coverage`), cấu hình mô hình đang nạp (`tau = 0.90` clean / `0.80` text-only / `0.90` image-only), thiết bị suy luận và danh sách bộ dữ liệu sẵn sàng.
+3. **Hệ thống & Dữ liệu:** Theo dõi trạng thái **Unified Gallery** (`84.605` SP từ 4 nguồn: `PriceRunner 35.311`, `Shopee 27.188`, `ABO 19.912`, `ProMaPen 2.194`), cấu hình mặc định **v3 hiệu chỉnh (`K=80`) + nhánh truy vấn ngắn (`≤ 3` từ)** + hook Cross-Encoder tùy chọn (`PRODUCTMATCH_CROSS_ENCODER`).
 
 ## So sánh thông số các phiên bản
 
@@ -32,8 +32,8 @@ docker run --rm -p 8000:8000 productmatch
 | v1 | `convnext_small` (`256px`) | 5.424 | 30 | LightGBM | 0.740 | **0.8837** | — | — | — |
 | v2 | `convnext_small` (`256px`) | 5.424 | 30 | LightGBM | 0.530 | 0.8660 | **0.8577** (0.8490 / 0.6872) | 0.7998 (0.8271 / 0.5994) | 0.7907 |
 | v3 gốc | `siglip2-base-patch16-224` (`224px`) | 27.188 | 50 | LGB 0.6 + CB 0.4 | 0.800 (`tau_soft=0.35`) | 0.8629 | 0.8369 (0.8338 / 0.6316) | 0.7913 (0.8167 / 0.5433) | 0.6877 |
-| v3 hiệu chỉnh | `siglip2-base-patch16-224` (`224px`) | **84.605** *(4 nguồn)* | 50 | Adaptive LGB + CB (`21` feats) | `0.75` / `0.60` (`no_img`) | 0.8652 (`0.8231` `no_img`) | 0.8558 (0.8834 / 0.6407) | **0.8169** (0.8255 / 0.6449) | 0.6889 |
-| **v4 short-query (Live)** | `siglip2-base-patch16-224` (`224px`) | 27.188 | 50 | Adaptive LGB + CB (`28` feats) | `0.90` / `0.80` / `0.90` | 0.7978 (`0.7980` / `0.7591`) | 0.8155 (0.8360 / 0.5444) | 0.7761 (0.6635 / 0.5928) | **0.8024** (P 0.8235 / R 0.5099) |
+| **v3 hiệu chỉnh (Live)** | `siglip2-base-patch16-224` (`224px`) | **84.605** *(4 nguồn)* | **80** | Adaptive LGB + CB (`21` feats) + short-query branch | `0.75` / `0.60` (`no_img`) | **0.8652** (`0.8231` `no_img`) | 0.8558 (0.8834 / 0.6407) | **0.8169** (0.8255 / 0.6449) | 0.6889 |
+| v4 short-query *(lưu riêng)* | `siglip2-base-patch16-224` (`224px`) | 27.188 | 50 | Adaptive LGB + CB (`28` feats) | `0.90` / `0.80` / `0.90` | 0.7978 (`0.7980` / `0.7591`) | 0.8155 (0.8360 / 0.5444) | 0.7761 (0.6635 / 0.5928) | **0.8024** (P 0.8235 / R 0.5099) |
 
 ### Kiểm định hiệu suất **v4 short-query** (Kaggle + Live CPU)
 

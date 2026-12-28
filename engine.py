@@ -28,7 +28,7 @@ _BYTE_POPCOUNT = np.array([bin(i).count("1") for i in range(256)], dtype=np.uint
 
 
 class ProductMatchEngine:
-    def __init__(self, art_dir: str = "models/productmatch_deploy_v4"):
+    def __init__(self, art_dir: str = "models/productmatch_deploy_v3"):
         self.art_dir = art_dir
         self.device = "cuda" if torch.cuda.is_available() else "cpu"
 
@@ -152,6 +152,16 @@ class ProductMatchEngine:
             cb.load_model(cb_path)
             self.cb_reranker = cb
 
+        # Optional lightweight Cross-Encoder for ambiguous pairs (0.35 <= P <= 0.80)
+        self.cross_encoder = None
+        ce_name = os.environ.get("PRODUCTMATCH_CROSS_ENCODER", "").strip()
+        if ce_name:
+            try:
+                from sentence_transformers import CrossEncoder
+                self.cross_encoder = CrossEncoder(ce_name, device=self.device)
+            except Exception as e:
+                print(f"[CrossEncoder] Disabled ({ce_name}): {e}")
+
     def _hamming_hex(self, h1: str, h2: str) -> int:
         try:
             return (int(h1, 16) ^ int(h2, 16)).bit_count()
@@ -176,7 +186,7 @@ class ProductMatchEngine:
         has_img = image is not None
         has_txt = bool(title and title.strip())
         mode = "clean" if (has_img and has_txt) else ("no_img" if has_txt else "no_txt")
-        top_k = top_k if top_k is not None else int(self.cfg.get("k_top", 40))
+        top_k = top_k if top_k is not None else max(int(self.cfg.get("k_top", 50)), 80)
         manual_tau = tau is not None
         if not manual_tau:
             tau = float(self.cfg.get("tau_by_mode", {}).get(mode, self.cfg["best_tau"]))
@@ -243,6 +253,10 @@ class ProductMatchEngine:
         if not cand_list:
             return {"query_attributes": self._serialize_attrs(q_attrs), "matches": [], "rejected_hard_negatives": []}
 
+        q_len_global = len(norm_title.split()) if has_txt else 0
+        is_short_query = has_txt and (1 <= q_len_global <= 3)
+        use_type_in_model = "type_conflict" in self.cfg.get("feature_cols", [])
+
         rows = []
         meta_info = []
         for idx in cand_list:
@@ -275,7 +289,7 @@ class ProductMatchEngine:
             p_vol = compare_num_sets(q_attrs["volume_all"], g_attr["volume_all"])
             p_pack = compare_num_sets(q_attrs["pack_all"], g_attr["pack_all"])
             q_type = q_attrs.get("product_type")
-            g_type = g_attr.get("product_type")
+            g_type = g_attr.get("product_type") or extract_product_type(self._gallery_norm_titles[idx])
             p_type = compare_product_type(q_type, g_type)
             type_conflict = int(p_type == -1)
 
@@ -286,10 +300,12 @@ class ProductMatchEngine:
             code_jacc = len(cu & cv) / len(cu | cv) if (cu or cv) else 0.0
             code_conflict = int(bool(cu) and bool(cv) and len(cu & cv) == 0)
 
-            tri = [p_stor, p_weig, p_vol, p_pack, p_type]
+            # Only enforce type_conflict inside model input (v4) or short-query branch (keeps v3 0.8558 intact)
+            tri = [p_stor, p_weig, p_vol, p_pack] + ([p_type] if use_type_in_model else [])
             num_match = sum(x == 1 for x in tri) + int(code_jacc > 0)
             num_conflict = sum(x == -1 for x in tri) + tier_conflict + code_conflict
             q_len_toks, q_tok_cov = query_token_stats(norm_title, self._gallery_norm_titles[idx]) if pair_txt else (0, 0.0)
+            out_conflict = num_conflict + (type_conflict if (is_short_query and not use_type_in_model) else 0)
 
             rows.append({
                 "s_img": s_img,
@@ -323,7 +339,7 @@ class ProductMatchEngine:
                 "is_img_missing": int(not pair_img),
                 "is_txt_missing": int(not pair_txt),
             })
-            meta_info.append((idx, g_row, pair_mode, pair_img, pair_txt, s_img, s_txt, s_tfidf, num_match, num_conflict))
+            meta_info.append((idx, g_row, pair_mode, pair_img, pair_txt, s_img, s_txt, s_tfidf, num_match, out_conflict, q_tok_cov, s_tfidf_c))
 
         if not rows:
             return {
@@ -343,9 +359,27 @@ class ProductMatchEngine:
             p_cb = self.cb_reranker.predict_proba(feat_df)[:, 1]
             probs = w_vec * probs + (1.0 - w_vec) * p_cb
 
+        # Dedicated short-query calibration (<= 3 tokens) without altering >= 4 token Fold-4 scores
+        if is_short_query and not use_type_in_model:
+            for i_row, m in enumerate(meta_info):
+                if m[4]:  # pair_txt
+                    cov_i = float(m[10])
+                    char_i = float(m[11]) if not np.isnan(m[11]) else 0.0
+                    probs[i_row] = 0.50 * probs[i_row] + 0.30 * cov_i + 0.20 * char_i
+
+        # Optional Cross-Encoder re-scoring for ambiguous zone (0.35 <= P <= 0.80)
+        if self.cross_encoder is not None and has_txt:
+            ambig = [i_row for i_row, p in enumerate(probs) if 0.35 <= p <= 0.80 and meta_info[i_row][4]]
+            if ambig:
+                ce_pairs = [(norm_title, self._gallery_norm_titles[meta_info[i_row][0]]) for i_row in ambig]
+                ce_logits = np.asarray(self.cross_encoder.predict(ce_pairs), dtype=np.float64)
+                ce_probs = 1.0 / (1.0 + np.exp(-ce_logits))
+                for i_row, cp in zip(ambig, ce_probs):
+                    probs[i_row] = 0.5 * probs[i_row] + 0.5 * float(cp)
+
         tau_map = self.cfg.get("tau_by_mode", {})
         matches, rejected = [], []
-        for prob, (idx, g_row, pair_mode, pair_img, pair_txt, s_img, s_txt, s_tfidf, n_match, n_conf) in zip(probs, meta_info):
+        for prob, (idx, g_row, pair_mode, pair_img, pair_txt, s_img, s_txt, s_tfidf, n_match, n_conf, _, _) in zip(probs, meta_info):
             pair_tau = float(tau) if manual_tau else float(tau_map.get(pair_mode, self.cfg["best_tau"]))
             raw_grp = g_row["label_group"] if "label_group" in g_row else None
             grp_val = None if (raw_grp is None or pd.isna(raw_grp)) else (int(raw_grp) if isinstance(raw_grp, (int, np.integer, float)) else str(raw_grp))

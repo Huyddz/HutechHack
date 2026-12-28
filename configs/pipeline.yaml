@@ -4,9 +4,9 @@ n_folds: 5
 paths:
   raw_csv: data/raw/multimodal-product-matching-challenge/train.csv
   raw_images_dir: data/raw/multimodal-product-matching-challenge/train_images
-  folds_parquet: models/productmatch_deploy_v4/train_folds.parquet
+  folds_parquet: models/productmatch_deploy_v3/train_folds.parquet
   attributes_parquet: data/processed/attributes.parquet
-  artifacts_dir: models/productmatch_deploy_v4
+  artifacts_dir: models/productmatch_deploy_v3
 
 stage0:
   attr_tol: 0.02
@@ -30,8 +30,8 @@ stage2:
   qe_k: 3
   qe_alpha: 3.0
   qe_tau: 0.75
-  K_img: 50
-  K_txt: 50
+  K_img: 80
+  K_txt: 80
   K_tfidf: 20
   phash_max_hamming: 4
 
