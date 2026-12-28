@@ -79,6 +79,12 @@ def extract_attributes(title: str) -> dict:
         if has_alpha and has_digit and len(tok) >= 3 and tok not in TIERS and not _UNIT_TOKEN_RE.match(tok):
             attrs["model_codes"].add(tok.replace("-", ""))
 
+    attrs["product_type"] = None
+    try:
+        from models_def import extract_product_type
+        attrs["product_type"] = extract_product_type(title)
+    except Exception:
+        pass
     return attrs
 
 

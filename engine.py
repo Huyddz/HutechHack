@@ -11,14 +11,24 @@ from PIL import Image
 from scipy.sparse import hstack, load_npz
 from transformers import AutoTokenizer
 
-from models_def import ShopeeImageNet, ShopeeTextNet, compare_num_sets, get_img_transform, normalize_search_text, parse_attributes_dict
+from models_def import (
+    ShopeeImageNet,
+    ShopeeTextNet,
+    compare_num_sets,
+    compare_product_type,
+    extract_product_type,
+    get_img_transform,
+    normalize_search_text,
+    parse_attributes_dict,
+    query_token_stats,
+)
 
 
 _BYTE_POPCOUNT = np.array([bin(i).count("1") for i in range(256)], dtype=np.uint8)
 
 
 class ProductMatchEngine:
-    def __init__(self, art_dir: str = "models/productmatch_deploy_v3"):
+    def __init__(self, art_dir: str = "models/productmatch_deploy_v4"):
         self.art_dir = art_dir
         self.device = "cuda" if torch.cuda.is_available() else "cpu"
 
@@ -28,7 +38,17 @@ class ProductMatchEngine:
         self.gallery_df = pd.read_parquet(f"{art_dir}/gallery.parquet")
         self.gallery_img_emb = np.load(f"{art_dir}/gallery_img_emb.npy")
         self.gallery_txt_emb = np.load(f"{art_dir}/gallery_txt_emb.npy")
-        self.gallery_tfidf = load_npz(f"{art_dir}/gallery_tfidf.npz")
+        w_path = f"{art_dir}/gallery_tfidf_word.npz"
+        c_path = f"{art_dir}/gallery_tfidf_char.npz"
+        self.has_separate_tfidf = os.path.exists(w_path) and os.path.exists(c_path)
+        if self.has_separate_tfidf:
+            self.gallery_tfidf_word = load_npz(w_path)
+            self.gallery_tfidf_char = load_npz(c_path)
+            self.gallery_tfidf = None
+        else:
+            self.gallery_tfidf = load_npz(f"{art_dir}/gallery_tfidf.npz")
+            self.gallery_tfidf_word = None
+            self.gallery_tfidf_char = None
         self.idx_img = faiss.read_index(f"{art_dir}/gallery_img.faiss")
         self.idx_txt = faiss.read_index(f"{art_dir}/gallery_txt.faiss")
 
@@ -63,6 +83,7 @@ class ProductMatchEngine:
                     "pack_all": _to_floats(r.pack_all),
                     "tiers": _to_strs(r.tiers),
                     "model_codes": _to_strs(r.model_codes),
+                    "product_type": (str(r.product_type) if hasattr(r, "product_type") and pd.notna(r.product_type) and str(r.product_type) else None),
                 }
                 for r in self.gallery_df.itertuples()
             ]
@@ -72,6 +93,11 @@ class ProductMatchEngine:
                 parse_attributes_dict(t)
                 for t in self.gallery_df["title"].fillna("").astype(str).tolist()
             ]
+        self._gallery_norm_titles = (
+            self.gallery_df["title_normalized"].fillna("").astype(str).tolist()
+            if "title_normalized" in self.gallery_df.columns
+            else [normalize_search_text(t) for t in self.gallery_df["title"].fillna("").astype(str).tolist()]
+        )
 
         self._phash_u64 = np.zeros(len(self.gallery_df), dtype=np.uint64)
         self._phash_valid = np.zeros(len(self.gallery_df), dtype=bool)
@@ -162,15 +188,19 @@ class ProductMatchEngine:
             tensor_img = self.img_tfms(rgb).unsqueeze(0).to(self.device)
             q_img_emb = self.img_model.extract(tensor_img).cpu().numpy().astype(np.float32)
 
-        q_txt_emb, q_tfidf = None, None
+        q_txt_emb, q_tfidf, q_tfidf_w, q_tfidf_c = None, None, None, None
         norm_title = normalize_search_text(title) if has_txt else ""
         if has_txt:
             enc = self.tokenizer("query: " + norm_title, truncation=True, max_length=64, return_tensors="pt").to(self.device)
             q_txt_emb = self.txt_model.extract(enc["input_ids"], enc["attention_mask"]).cpu().numpy().astype(np.float32)
-            q_tfidf = hstack([
-                self.tfidf_vecs["word"].transform([norm_title]),
-                self.tfidf_vecs["char"].transform([norm_title]),
-            ]).tocsr()
+            if self.has_separate_tfidf:
+                q_tfidf_w = self.tfidf_vecs["word"].transform([norm_title]).tocsr()
+                q_tfidf_c = self.tfidf_vecs["char"].transform([norm_title]).tocsr()
+            else:
+                q_tfidf = hstack([
+                    self.tfidf_vecs["word"].transform([norm_title]),
+                    self.tfidf_vecs["char"].transform([norm_title]),
+                ]).tocsr()
 
         q_attrs = parse_attributes_dict(norm_title if has_txt else "")
 
@@ -199,7 +229,13 @@ class ProductMatchEngine:
             cand_indices.update(i for i in idxs_t[0].tolist() if i >= 0)
             txt_stats = {"max": float(sims_t[0, 0]), "mean": float(sims_t[0].mean()), "std": float(sims_t[0].std())}
 
-            tfidf_scores = (q_tfidf @ self.gallery_tfidf.T).toarray()[0]
+            if self.has_separate_tfidf:
+                tfidf_scores = (
+                    0.5 * (q_tfidf_w @ self.gallery_tfidf_word.T).toarray()[0]
+                    + 0.5 * (q_tfidf_c @ self.gallery_tfidf_char.T).toarray()[0]
+                )
+            else:
+                tfidf_scores = (q_tfidf @ self.gallery_tfidf.T).toarray()[0]
             top_tfidf = np.argpartition(-tfidf_scores, min(k_eff, len(tfidf_scores) - 1))[:k_eff]
             cand_indices.update(top_tfidf.tolist())
 
@@ -221,7 +257,16 @@ class ProductMatchEngine:
 
             s_img = float(np.dot(q_img_emb[0], self.gallery_img_emb[idx])) if pair_img else np.nan
             s_txt = float(np.dot(q_txt_emb[0], self.gallery_txt_emb[idx])) if pair_txt else np.nan
-            s_tfidf = float(q_tfidf.multiply(self.gallery_tfidf[idx]).sum()) if pair_txt else np.nan
+            if pair_txt:
+                if self.has_separate_tfidf:
+                    s_tfidf_w = float(np.clip(q_tfidf_w.multiply(self.gallery_tfidf_word[idx]).sum(), 0.0, 1.0))
+                    s_tfidf_c = float(np.clip(q_tfidf_c.multiply(self.gallery_tfidf_char[idx]).sum(), 0.0, 1.0))
+                    s_tfidf = 0.5 * (s_tfidf_w + s_tfidf_c)
+                else:
+                    s_tfidf = float(q_tfidf.multiply(self.gallery_tfidf[idx]).sum())
+                    s_tfidf_w = s_tfidf_c = float(np.clip(s_tfidf * 0.5, 0.0, 1.0))
+            else:
+                s_tfidf = s_tfidf_w = s_tfidf_c = np.nan
             g_phash = str(g_row["image_phash"]) if "image_phash" in g_row and pd.notna(g_row["image_phash"]) else ""
             h_dist = self._hamming_hex(q_phash, g_phash) if (pair_img and g_phash) else np.nan
 
@@ -229,6 +274,10 @@ class ProductMatchEngine:
             p_weig = compare_num_sets(q_attrs["weight_all"], g_attr["weight_all"])
             p_vol = compare_num_sets(q_attrs["volume_all"], g_attr["volume_all"])
             p_pack = compare_num_sets(q_attrs["pack_all"], g_attr["pack_all"])
+            q_type = q_attrs.get("product_type")
+            g_type = g_attr.get("product_type")
+            p_type = compare_product_type(q_type, g_type)
+            type_conflict = int(p_type == -1)
 
             tu, tv = q_attrs["tiers"], g_attr["tiers"]
             tier_conflict = int(bool(tu) and bool(tv) and tu != tv)
@@ -237,14 +286,20 @@ class ProductMatchEngine:
             code_jacc = len(cu & cv) / len(cu | cv) if (cu or cv) else 0.0
             code_conflict = int(bool(cu) and bool(cv) and len(cu & cv) == 0)
 
-            tri = [p_stor, p_weig, p_vol, p_pack]
+            tri = [p_stor, p_weig, p_vol, p_pack, p_type]
             num_match = sum(x == 1 for x in tri) + int(code_jacc > 0)
             num_conflict = sum(x == -1 for x in tri) + tier_conflict + code_conflict
+            q_len_toks, q_tok_cov = query_token_stats(norm_title, self._gallery_norm_titles[idx]) if pair_txt else (0, 0.0)
 
             rows.append({
                 "s_img": s_img,
                 "s_txt": s_txt,
+                # shortcut: reuse fine-tuned s_txt instead of loading a 2nd 1.1 GB frozen E5 model (outside top-12 gain)
+                "s_txt_pretrained": s_txt,
                 "s_tfidf": s_tfidf,
+                "s_tfidf_word": s_tfidf_w,
+                "s_tfidf_char": s_tfidf_c,
+                "dense_sparse_gap": (s_txt - s_tfidf) if pair_txt else np.nan,
                 "phash_dist": h_dist,
                 "s_prod": (s_img * s_txt) if (pair_img and pair_txt) else np.nan,
                 "s_diff": abs(s_img - s_txt) if (pair_img and pair_txt) else np.nan,
@@ -252,13 +307,17 @@ class ProductMatchEngine:
                 "img_z": ((s_img - img_stats["mean"]) / (img_stats["std"] + 1e-6)) if pair_img else np.nan,
                 "txt_gap": (txt_stats["max"] - s_txt) if pair_txt else np.nan,
                 "txt_z": ((s_txt - txt_stats["mean"]) / (txt_stats["std"] + 1e-6)) if pair_txt else np.nan,
+                "q_len_tokens": q_len_toks,
+                "q_token_coverage": q_tok_cov,
                 "phi_storage": p_stor,
                 "phi_weight": p_weig,
                 "phi_volume": p_vol,
                 "phi_pack": p_pack,
+                "phi_type": p_type,
                 "code_jacc": code_jacc,
                 "tier_conflict": tier_conflict,
                 "code_conflict": code_conflict,
+                "type_conflict": type_conflict,
                 "num_match": num_match,
                 "num_conflict": num_conflict,
                 "is_img_missing": int(not pair_img),

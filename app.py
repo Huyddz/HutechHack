@@ -18,7 +18,7 @@ from PIL import Image, UnidentifiedImageError
 from engine import ProductMatchEngine
 from predict import predict_dataset
 
-ART_DIR = os.environ.get("PRODUCTMATCH_ART_DIR", "models/productmatch_deploy_v3")
+ART_DIR = os.environ.get("PRODUCTMATCH_ART_DIR", "models/productmatch_deploy_v4")
 IMG_DIR = os.path.realpath(os.environ.get("PRODUCTMATCH_IMG_DIR", "data/raw/multimodal-product-matching-challenge/train_images"))
 _EXTRA_IMG_ROOTS = {
     "promapen": os.path.realpath("data/raw/dataset_huy/promapen"),

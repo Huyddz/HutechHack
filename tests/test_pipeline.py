@@ -40,9 +40,19 @@ def test_attr_extraction_and_unit_normalization():
     assert compare_num_sets([], [500.0]) == 0
     assert is_hf_siglip("google/siglip2-base-patch16-224") and not is_hf_siglip("convnext_small.fb_in22k_ft_in1k")
 
-    from models_def import decode_bytes_literal, normalize_search_text
+    from models_def import compare_product_type, decode_bytes_literal, extract_product_type, normalize_search_text, query_token_stats
     assert decode_bytes_literal("b\"JOHNSON'S Baby Powder 300 gr\"") == "JOHNSON'S Baby Powder 300 gr"
-    assert normalize_search_text("Smartwacth M4 Smart Watch blutooth chager") == "smartwatch M4 smartwatch bluetooth charger"
+    assert normalize_search_text("Smartwacth M4 Smart Watch blutooth chager ear buds head phone") == "smartwatch M4 smartwatch bluetooth charger earbuds headphone"
+    assert extract_product_type("Smart watch M4") == "watch"
+    assert extract_product_type("HTC Smart Mobile Phone") == "phone"
+    assert extract_product_type("Strap Pengganti Silicone Apple Watch 42mm") == "watch_strap"
+    assert compare_product_type("watch", "phone") == -1
+    assert compare_product_type("watch", "watch") == 1
+    assert compare_product_type("watch", None) == 0
+    q_len, cov = query_token_stats("smart watch m4", "Smartwatch M4 Original Band")
+    assert q_len == 2 and cov == 1.0
+    _, cov_bad = query_token_stats("smart watch", "HTC Smart Mobile Phone")
+    assert cov_bad == 0.0
 
 
 def test_group_split_no_leakage():
