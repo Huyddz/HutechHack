@@ -162,6 +162,120 @@ class ProductMatchEngine:
             except Exception as e:
                 print(f"[CrossEncoder] Disabled ({ce_name}): {e}")
 
+        # Optional Stage 3 optimized ensemble (81-feat LGBM+CatBoost trained on same SigLIP2+E5 backbone)
+        self.opt_models: list = []
+        self.opt_cfg: dict | None = None
+        self.opt_tfidf = None
+        opt_dir = os.environ.get("PRODUCTMATCH_OPT_DIR", "models/productmatch_optimized_v3").strip()
+        opt_cfg_path = os.path.join(opt_dir, "system_config.json")
+        if opt_dir and os.path.isfile(opt_cfg_path):
+            try:
+                with open(opt_cfg_path, "r", encoding="utf-8") as f:
+                    opt_cfg = json.load(f)
+                if opt_cfg.get("img_model_name") == self.cfg.get("img_model_name") and opt_cfg.get("txt_model_name") == self.cfg.get("txt_model_name"):
+                    loaded = []
+                    for entry in opt_cfg.get("stage3_models", []):
+                        if "lgb" in entry and os.path.isfile(os.path.join(opt_dir, entry["lgb"])):
+                            loaded.append(("lgb", lgb.Booster(model_file=os.path.join(opt_dir, entry["lgb"]))))
+                        if "cat" in entry and os.path.isfile(os.path.join(opt_dir, entry["cat"])):
+                            from catboost import CatBoostClassifier
+                            cb_m = CatBoostClassifier()
+                            cb_m.load_model(os.path.join(opt_dir, entry["cat"]))
+                            loaded.append(("cat", cb_m))
+                    if loaded:
+                        self.opt_models = loaded
+                        self.opt_cfg = opt_cfg
+                        tf_p = os.path.join(opt_dir, "tfidf_vectorizers.joblib")
+                        self.opt_tfidf = joblib.load(tf_p) if os.path.isfile(tf_p) else self.tfidf_vecs
+            except Exception as e:
+                print(f"[OptimizedV3] Disabled ({opt_dir}): {e}")
+
+    def _score_optimized(
+        self,
+        cand_list: list[int],
+        q_img_emb: np.ndarray | None,
+        q_txt_emb: np.ndarray | None,
+        q_phash: str | None,
+        norm_title: str,
+        has_img: bool,
+        has_txt: bool,
+    ) -> np.ndarray | None:
+        if not self.opt_models or not self.opt_cfg or not cand_list:
+            return None
+        from scipy.sparse import hstack as sp_hstack
+        from sklearn.preprocessing import normalize as sk_norm
+        from src.stage0_data.attr_extractor import extract_attributes_df
+        from src.stage2_retrieval.candidate_gen import build_multimodal_embeddings, generate_candidates_with_context
+        from src.stage2_retrieval.query_expansion import alpha_query_expansion
+        from src.stage3_rerank.feat_eng import FEAT_COLS, build_features_df
+        from src.stage3_rerank.modality_dropout import get_modality_cols
+
+        dim = int(self.cfg["emb_dim"])
+        n_sub = 1 + len(cand_list)
+        E_img_raw = np.zeros((n_sub, dim), dtype=np.float32)
+        E_txt_raw = np.zeros((n_sub, dim), dtype=np.float32)
+        if has_img and q_img_emb is not None:
+            E_img_raw[0] = q_img_emb[0]
+        if has_txt and q_txt_emb is not None:
+            E_txt_raw[0] = q_txt_emb[0]
+        E_img_raw[1:] = self.gallery_img_emb[cand_list]
+        E_txt_raw[1:] = self.gallery_txt_emb[cand_list]
+
+        phash_sub = [q_phash or ""] + [
+            str(x) if pd.notna(x) else "" for x in self.gallery_df["image_phash"].iloc[cand_list].tolist()
+        ]
+        titles_sub = [norm_title] + [
+            normalize_search_text(t) if pd.notna(t) else ""
+            for t in self.gallery_df["title"].iloc[cand_list].tolist()
+        ]
+        df_sub = pd.DataFrame({"title": titles_sub, "image_phash": phash_sub})
+        attrs_sub = extract_attributes_df(df_sub).to_dict(orient="records")
+
+        texts_low = [t.lower().strip() for t in titles_sub]
+        x_w = sk_norm(self.opt_tfidf["word"].transform(texts_low), norm="l2", axis=1).astype("float32")
+        x_c = sk_norm(self.opt_tfidf["char"].transform(texts_low), norm="l2", axis=1).astype("float32")
+        x_all = sk_norm(sp_hstack([x_w, x_c], format="csr"), norm="l2", axis=1).astype("float32")
+
+        s2 = self.opt_cfg.get("stage2", {})
+        E_img_qe = alpha_query_expansion(E_img_raw, k=min(s2.get("qe_k", 3), n_sub - 1), alpha=s2.get("qe_alpha", 3.0), tau_qe=s2.get("qe_tau", 0.75))
+        E_txt_qe = alpha_query_expansion(E_txt_raw, k=min(s2.get("qe_k", 3), n_sub - 1), alpha=s2.get("qe_alpha", 3.0), tau_qe=s2.get("qe_tau", 0.75))
+        E_mm_raw = build_multimodal_embeddings(E_img_raw, E_txt_raw)
+        E_mm_qe = alpha_query_expansion(E_mm_raw, k=min(s2.get("qe_mm_k", 4), n_sub - 1), alpha=s2.get("qe_alpha", 3.0), tau_qe=s2.get("qe_mm_tau", 0.70))
+
+        # Local candidate graph context for u <-> v ranks, gaps, CSLS, and 2nd-order shared neighbors
+        k_loc = min(n_sub - 1, 50)
+        _, ctx = generate_candidates_with_context(
+            E_img_qe, E_txt_qe, x_all, phash_sub,
+            K_img=k_loc, K_txt=k_loc, K_tfidf=min(k_loc, 35), K_mm=k_loc, E_mm=E_mm_qe,
+            max_hamming=int(s2.get("phash_max_hamming", 4)),
+        )
+        pairs = [(0, i + 1) for i in range(len(cand_list))]
+        feats = build_features_df(
+            pairs, E_img_qe, E_txt_qe, x_all, phash_sub, attrs_sub,
+            E_img_raw=E_img_raw, E_txt_raw=E_txt_raw, E_mm=E_mm_qe,
+            X_word=x_w, X_char=x_c, retrieval_ctx=ctx,
+        )
+        fcols = self.opt_cfg.get("stage3_feature_cols", FEAT_COLS)
+        X = feats[fcols].copy()
+        img_cols, txt_cols = get_modality_cols(fcols)
+        miss_img = np.array([not (has_img and bool(self._gallery_has_img[i])) for i in cand_list], dtype=bool)
+        miss_txt = np.array([not (has_txt and bool(self._gallery_has_txt[i])) for i in cand_list], dtype=bool)
+        if miss_img.any():
+            X.loc[miss_img, img_cols] = np.nan
+            X.loc[miss_img, "is_img_missing"] = 1.0
+        if miss_txt.any():
+            X.loc[miss_txt, txt_cols] = np.nan
+            X.loc[miss_txt, "is_txt_missing"] = 1.0
+
+        X_arr = X.to_numpy(dtype=np.float32)
+        logits = np.zeros(len(X_arr), dtype=np.float64)
+        for kind, m in self.opt_models:
+            p = np.asarray(m.predict(X_arr) if kind == "lgb" else m.predict_proba(X_arr)[:, 1], dtype=np.float64)
+            p = np.clip(p, 1e-6, 1.0 - 1e-6)
+            logits += np.log(p / (1.0 - p))
+        logits /= len(self.opt_models)
+        return 1.0 / (1.0 + np.exp(-logits))
+
     def _hamming_hex(self, h1: str, h2: str) -> int:
         try:
             return (int(h1, 16) ^ int(h2, 16)).bit_count()
@@ -358,6 +472,13 @@ class ProductMatchEngine:
             w_vec = np.array([float(w_map.get(m[2], 0.6)) for m in meta_info], dtype=np.float64)
             p_cb = self.cb_reranker.predict_proba(feat_df)[:, 1]
             probs = w_vec * probs + (1.0 - w_vec) * p_cb
+
+        # Blend Stage 3 optimized 81-feat ensemble (SigLIP2+E5) when available
+        if self.opt_models:
+            opt_cands = [m[0] for m in meta_info]
+            p_opt = self._score_optimized(opt_cands, q_img_emb, q_txt_emb, q_phash, norm_title, has_img, has_txt)
+            if p_opt is not None:
+                probs = p_opt if mode == "clean" else (0.5 * probs + 0.5 * p_opt)
 
         # Dedicated short-query calibration (<= 3 tokens) without altering >= 4 token Fold-4 scores
         if is_short_query and not use_type_in_model:

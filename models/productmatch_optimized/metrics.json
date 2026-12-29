@@ -1,0 +1,18 @@
+{
+  "precision": 0.9120824800508439,
+  "recall": 0.9399607015501055,
+  "pair_f1": 0.9258117697656081,
+  "rowwise_f1": 0.9372523021853165,
+  "recall_at_k": 0.9930499963612547,
+  "val_rowwise_f1": 0.9370411375330816,
+  "val_ap": 0.953744062398775,
+  "test_ap": 0.9790964575978105,
+  "stage4_params": {
+    "tau_edge": 0.7,
+    "tau_merge": 0.35,
+    "tau_iso_pair": 0.3,
+    "tau_iso_attach": 0.3,
+    "conflict_penalty": 0.12
+  },
+  "elapsed_sec": 1145.7
+}
