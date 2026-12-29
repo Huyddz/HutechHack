@@ -24,31 +24,39 @@ stage1:
   epochs: 8
   batch_size: 32
   lr: 1.0e-4
-  tfidf_max_features: 25000
+  tfidf_max_features: 35000
 
 stage2:
   qe_k: 3
   qe_alpha: 3.0
   qe_tau: 0.75
-  K_img: 80
-  K_txt: 80
-  K_tfidf: 20
+  qe_mm_k: 4
+  qe_mm_tau: 0.70
+  K_img: 50
+  K_txt: 50
+  K_tfidf: 35
+  K_mm: 50
   phash_max_hamming: 4
 
 stage3:
-  aa_hnm_lambda: 0.5
-  neg_pos_ratio: 5
-  conflict_weight_beta: 1.5
-  p_drop_img: 0.15
-  p_drop_txt: 0.15
-  gbdt_backend: lightgbm
-  n_estimators: 1000
-  learning_rate: 0.05
+  aa_hnm_lambda: 0.4
+  neg_pos_ratio: 10
+  conflict_weight_beta: 0.5
+  p_drop_img: 0.12
+  p_drop_txt: 0.12
+  dropout_mode: augment
+  gbdt_backend: ensemble
+  n_estimators: 1200
+  learning_rate: 0.04
   num_leaves: 63
+  use_graph_meta: true
 
 stage4:
-  tau_min: 0.30
-  tau_max: 0.85
+  tau_min: 0.35
+  tau_max: 0.90
   tau_steps: 23
-  tau_soft: 0.35
-  best_tau: 0.75
+  tau_soft: 0.38
+  best_tau: 0.70
+  tau_merge: 0.40
+  conflict_penalty: 0.10
+  max_cluster_size: 50
