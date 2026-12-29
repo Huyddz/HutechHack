@@ -13,7 +13,7 @@
     0.5
   ],
   "emb_dim": 512,
-  "k_top": 50,
+  "k_top": 80,
   "feature_cols": [
     "s_img",
     "s_txt",
@@ -54,5 +54,18 @@
   "ensemble_catboost": true,
   "used_ocr": false,
   "gallery_full": true,
-  "gallery_size": 27188
+  "gallery_size": 84605,
+  "gallery_sources": {
+    "pricerunner": 35311,
+    "shopee": 27188,
+    "abo": 19912,
+    "promapen": 2194
+  },
+  "gallery_has_img": {
+    "abo": 19912,
+    "pricerunner": 0,
+    "promapen": 0,
+    "shopee": 27188
+  },
+  "gallery_has_img_total": 47100
 }
