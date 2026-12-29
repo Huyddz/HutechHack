@@ -433,8 +433,19 @@ def build_fold_features(df: pd.DataFrame, E_img: np.ndarray, E_txt: np.ndarray, 
     attrs = [parse_attributes_v3(t) for t in df["title"].iloc[g_idx].fillna("").tolist()]
     n = len(g_idx); k_eff = min(k_top + 1, n)
 
+    # Multi-channel candidate union: Image + Text + Joint Multimodal + TF-IDF + pHash
     ii = faiss.IndexFlatIP(Ei.shape[1]); ii.add(Ei); sim_i, nbr_i = ii.search(Ei, k_eff)
     it = faiss.IndexFlatIP(Et.shape[1]); it.add(Et); sim_t, nbr_t = it.search(Et, k_eff)
+    E_mm = np.hstack([Ei, Et]).astype(np.float32)
+    E_mm /= (np.linalg.norm(E_mm, axis=1, keepdims=True) + 1e-12)
+    im_idx = faiss.IndexFlatIP(E_mm.shape[1]); im_idx.add(E_mm); _, nbr_mm = im_idx.search(E_mm, k_eff)
+    k_tf = min(35, n)
+    Ef_T = Ef.T.tocsc()
+    nbr_f = np.empty((n, k_tf), dtype=np.int64)
+    for start in range(0, n, 512):
+        end = min(start + 512, n)
+        sc_f = (Ef[start:end] @ Ef_T).toarray()
+        nbr_f[start:end] = np.argpartition(-sc_f, k_tf - 1, axis=1)[:, :k_tf]
     ph_b = build_phash_lookup(phashes, max_hamming=4)
 
     im, ime, ist = sim_i[:, 1:].max(axis=1), sim_i[:, 1:].mean(axis=1), sim_i[:, 1:].std(axis=1)
@@ -442,7 +453,13 @@ def build_fold_features(df: pd.DataFrame, E_img: np.ndarray, E_txt: np.ndarray, 
 
     rows = []
     for u in range(n):
-        cands = (set(nbr_i[u].tolist()) | set(nbr_t[u].tolist()) | ph_b[u]) - {u, -1}
+        cands = (
+            set(nbr_i[u].tolist())
+            | set(nbr_t[u].tolist())
+            | set(nbr_mm[u].tolist())
+            | set(nbr_f[u].tolist())
+            | ph_b[u]
+        ) - {u, -1}
         au = attrs[u]
         for v in sorted(cands):
             av = attrs[v]
@@ -454,6 +471,7 @@ def build_fold_features(df: pd.DataFrame, E_img: np.ndarray, E_txt: np.ndarray, 
             cu, cv = au["model_codes"], av["model_codes"]
             cj = len(cu & cv) / len(cu | cv) if (cu or cv) else 0.0
             cc = int(bool(cu) and bool(cv) and cj == 0.0)
+            n_hard_conf = sum(x == -1 for x in tri) + tc
             rows.append({
                 "u": int(g_idx[u]), "v": int(g_idx[v]), "label": int(labels_grp[u] == labels_grp[v]),
                 "s_img": si, "s_txt": st, "s_tfidf": sf, "phash_dist": hd, "s_prod": si * st, "s_diff": abs(si - st),
@@ -462,93 +480,157 @@ def build_fold_features(df: pd.DataFrame, E_img: np.ndarray, E_txt: np.ndarray, 
                 "phi_storage": tri[0], "phi_weight": tri[1], "phi_volume": tri[2], "phi_pack": tri[3],
                 "code_jacc": cj, "tier_conflict": tc, "code_conflict": cc,
                 "num_match": sum(x == 1 for x in tri) + int(cj > 0),
-                "num_conflict": sum(x == -1 for x in tri) + tc + cc,
+                "num_hard_conflict": n_hard_conf,
+                "num_conflict": n_hard_conf + cc,
                 "is_img_missing": 0, "is_txt_missing": 0,
             })
     return pd.DataFrame(rows)
 
 
-def apply_dropout(df: pd.DataFrame, p_img: float = 0.15, p_txt: float = 0.15, seed: int = 42, mode: str | None = None) -> pd.DataFrame:
-    out = df.copy()
+def apply_dropout(df: pd.DataFrame, p_img: float = 0.12, p_txt: float = 0.12, seed: int = 42, mode: str | None = None) -> pd.DataFrame:
     if mode == "no_img":
+        out = df.copy()
         out.loc[:, ["s_img", "phash_dist", "img_gap", "img_z", "s_prod", "s_diff"]] = np.nan
         out.loc[:, "is_img_missing"] = 1
         return out
     if mode == "no_txt":
+        out = df.copy()
         out.loc[:, ["s_txt", "s_tfidf", "txt_gap", "txt_z", "s_prod", "s_diff"]] = np.nan
         out.loc[:, "is_txt_missing"] = 1
         return out
-    r = np.random.default_rng(seed).random(len(out))
-    mi, mt = r < p_img, (r >= p_img) & (r < p_img + p_txt)
-    out.loc[mi, ["s_img", "phash_dist", "img_gap", "img_z", "s_prod", "s_diff"]] = np.nan; out.loc[mi, "is_img_missing"] = 1
-    out.loc[mt, ["s_txt", "s_tfidf", "txt_gap", "txt_z", "s_prod", "s_diff"]] = np.nan; out.loc[mt, "is_txt_missing"] = 1
-    return out
+    # Additive modality dropout: keep 100% clean pairs + append dropped copies
+    rng = np.random.default_rng(seed)
+    n = len(df)
+    d_img = df.iloc[rng.choice(n, size=min(int(round(n * p_img)), n), replace=False)].copy()
+    d_img.loc[:, ["s_img", "phash_dist", "img_gap", "img_z", "s_prod", "s_diff"]] = np.nan
+    d_img.loc[:, "is_img_missing"] = 1
+    d_txt = df.iloc[rng.choice(n, size=min(int(round(n * p_txt)), n), replace=False)].copy()
+    d_txt.loc[:, ["s_txt", "s_tfidf", "txt_gap", "txt_z", "s_prod", "s_diff"]] = np.nan
+    d_txt.loc[:, "is_txt_missing"] = 1
+    return pd.concat([df, d_img, d_txt], ignore_index=True).sample(frac=1.0, random_state=seed).reset_index(drop=True)
 
 
-def sample_aa_hnm(df: pd.DataFrame, lam: float = 0.5, neg_pos_ratio: int = 5, beta: float = 1.5, seed: int = 42) -> pd.DataFrame:
+def sample_aa_hnm(df: pd.DataFrame, lam: float = 0.4, neg_pos_ratio: int = 10, beta: float = 0.5, seed: int = 42) -> pd.DataFrame:
+    conf_col = "num_hard_conflict" if "num_hard_conflict" in df.columns else "num_conflict"
     pos, neg = df[df["label"] == 1].copy(), df[df["label"] == 0].copy()
-    neg["hardness"] = 0.5 * (neg["s_img"] + neg["s_txt"]) + lam * (neg["num_conflict"] >= 1).astype(float)
+    neg["hardness"] = 0.5 * (neg["s_img"] + neg["s_txt"]) + lam * (neg[conf_col] >= 1).astype(float)
     target = min(len(neg), len(pos) * neg_pos_ratio)
-    n_c = min(int(0.4 * target), int((neg["num_conflict"] >= 1).sum()))
-    neg_c = neg[neg["num_conflict"] >= 1].nlargest(n_c, "hardness")
+    n_c = min(int(0.25 * target), int((neg[conf_col] >= 1).sum()))
+    neg_c = neg[neg[conf_col] >= 1].nlargest(n_c, "hardness")
     rem = neg.drop(neg_c.index)
-    n_s = min(int(0.4 * target), len(rem))
+    n_s = min(int(0.45 * target), len(rem))
     neg_s = rem.nlargest(n_s, "hardness")
     rem = rem.drop(neg_s.index)
     n_e = min(target - len(neg_c) - len(neg_s), len(rem))
     neg_e = rem.sample(n=n_e, random_state=seed) if n_e > 0 else rem.iloc[0:0]
     out = pd.concat([pos, neg_c, neg_s, neg_e], ignore_index=True).drop(columns=["hardness"])
-    out["sample_weight"] = 1.0 + beta * ((out["label"] == 0) & (out["num_conflict"] >= 1)).astype(float)
+    out["sample_weight"] = 1.0 + beta * ((out["label"] == 0) & (out[conf_col] >= 1)).astype(float)
     return out.sample(frac=1.0, random_state=seed).reset_index(drop=True)
 
 
-def rowwise_f1_graph(df_pairs: pd.DataFrame, probs: np.ndarray, sub_df: pd.DataFrame, tau: float, tau_soft: float | None = 0.35) -> dict:
+def rowwise_f1_graph(
+    df_pairs: pd.DataFrame,
+    probs: np.ndarray,
+    sub_df: pd.DataFrame,
+    tau: float,
+    tau_soft: float | None = 0.38,
+    tau_merge: float = 0.40,
+    conflict_penalty: float = 0.10,
+    max_cluster_size: int = 50,
+) -> dict:
+    """Conflict-Aware Correlation Clustering (HAC) using hard conflicts (no blind code_conflict shattering)."""
     pids = sub_df["posting_id"].tolist()
     grp_map = sub_df.groupby("label_group")["posting_id"].apply(set).to_dict()
     true_groups = {r.posting_id: grp_map[r.label_group] for r in sub_df.itertuples()}
     idx_to_pid = {i: p for i, p in zip(sub_df.index.tolist(), pids)}
+    conf_col = "num_hard_conflict" if "num_hard_conflict" in df_pairs.columns else "num_conflict"
 
-    G = nx.Graph(); G.add_nodes_from(pids)
-    sym, conflicts, adj = {}, set(), {p: [] for p in pids}
-    for u, v, sc, nc in zip(df_pairs["u"].to_numpy(), df_pairs["v"].to_numpy(), probs, df_pairs["num_conflict"].to_numpy()):
+    directed = {}
+    hard_conflicts = set()
+    for u, v, sc, nc in zip(df_pairs["u"].to_numpy(), df_pairs["v"].to_numpy(), probs, df_pairs[conf_col].to_numpy()):
         pu, pv = idx_to_pid.get(int(u)), idx_to_pid.get(int(v))
         if not pu or not pv or pu == pv:
             continue
-        pair = (pu, pv) if pu < pv else (pv, pu)
-        sym.setdefault(pair, []).append(float(sc))
+        directed[(pu, pv)] = float(sc)
         if nc >= 1:
-            conflicts.add(pair)
+            hard_conflicts.add((pu, pv) if pu < pv else (pv, pu))
 
-    for (pu, pv), vals in sym.items():
-        ps = float(np.mean(vals))
-        adj[pu].append((pv, ps)); adj[pv].append((pu, ps))
-        if ps >= tau:
-            G.add_edge(pu, pv, weight=ps)
-
-    for comp in list(nx.connected_components(G)):
-        if len(comp) < 2:
+    p_map, cand_edges, adj = {}, [], {p: [] for p in pids}
+    seen = set()
+    min_keep = min(tau, tau_soft if tau_soft is not None else tau)
+    for (pu, pv), p1 in directed.items():
+        pair = (pu, pv) if pu < pv else (pv, pu)
+        if pair in seen:
             continue
-        nodes = sorted(comp)
-        subG = G.subgraph(nodes).copy()
-        for a, b in [(nodes[i], nodes[j]) for i in range(len(nodes)) for j in range(i + 1, len(nodes)) if (nodes[i], nodes[j]) in conflicts]:
-            while nx.has_path(subG, a, b):
-                path = nx.shortest_path(subG, a, b)
-                weak = min(((path[i], path[i + 1]) for i in range(len(path) - 1)), key=lambda e: subG[e[0]][e[1]]["weight"])
-                subG.remove_edge(*weak)
-                if G.has_edge(*weak):
-                    G.remove_edge(*weak)
+        seen.add(pair)
+        p_sym = 0.5 * (p1 + directed.get((pv, pu), 0.0))
+        pe = max(0.0, p_sym - (conflict_penalty if pair in hard_conflicts else 0.0))
+        if pe >= 0.03:
+            p_map[pair] = pe
+        if pe >= min_keep * 0.8:
+            adj[pair[0]].append((pair[1], pe))
+            adj[pair[1]].append((pair[0], pe))
+        if pe >= tau:
+            cand_edges.append((pe, pair[0], pair[1]))
+
+    cand_edges.sort(key=lambda x: -x[0])
+    parent = {p: p for p in pids}
+    members = {p: [p] for p in pids}
+
+    def _find(x):
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    for _, a, b in cand_edges:
+        ra, rb = _find(a), _find(b)
+        if ra == rb:
+            continue
+        ma, mb = members[ra], members[rb]
+        la, lb = len(ma), len(mb)
+        if la + lb > max_cluster_size:
+            continue
+        if la >= 2 and lb >= 2:
+            cross_sum = sum(p_map.get((x, y) if x < y else (y, x), 0.0) for x in ma for y in mb)
+            if (cross_sum / (la * lb)) < tau_merge:
+                continue
+        elif (la == 1 and lb >= 3) or (lb == 1 and la >= 3):
+            cross_sum = sum(p_map.get((x, y) if x < y else (y, x), 0.0) for x in ma for y in mb)
+            if (cross_sum / (la * lb)) < 0.5 * tau_merge:
+                continue
+        if la < lb:
+            ra, rb = rb, ra
+            ma, mb = mb, ma
+        parent[rb] = ra
+        ma.extend(mb)
+        del members[rb]
 
     if tau_soft is not None:
-        for pid in [p for p in pids if G.degree(p) == 0]:
-            for nbr, ps in sorted(adj[pid], key=lambda x: x[1], reverse=True):
-                if ps < tau_soft:
-                    break
-                comp = nx.node_connected_component(G, nbr)
-                if not any(((pid, x) if pid < x else (x, pid)) in conflicts for x in comp):
-                    G.add_edge(pid, nbr, weight=ps)
-                    break
+        iso_pairs = []
+        for pair, pe in p_map.items():
+            if pe >= tau_soft:
+                ra, rb = _find(pair[0]), _find(pair[1])
+                if ra != rb and len(members[ra]) == 1 and len(members[rb]) == 1:
+                    iso_pairs.append((pe, pair[0], pair[1]))
+        iso_pairs.sort(key=lambda x: -x[0])
+        for _, a, b in iso_pairs:
+            ra, rb = _find(a), _find(b)
+            if ra != rb and len(members[ra]) == 1 and len(members[rb]) == 1:
+                parent[rb] = ra
+                members[ra].append(b)
+                del members[rb]
+        for pid in pids:
+            ru = _find(pid)
+            if len(members[ru]) == 1 and adj[pid]:
+                nbr, pe = max(adj[pid], key=lambda x: x[1])
+                rv = _find(nbr)
+                if pe >= tau_soft and rv != ru and len(members[rv]) + 1 <= max_cluster_size:
+                    parent[ru] = rv
+                    members[rv].append(pid)
+                    del members[ru]
 
-    pred_groups = {p: c for c in nx.connected_components(G) for p in c}
+    pred_groups = {p: set(c) for c in members.values() for p in c}
     f1s, tp, fp, fn = [], 0, 0, 0
     for pid, t_set in true_groups.items():
         p_set = pred_groups.get(pid, {pid}) | {pid}

@@ -2,10 +2,26 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 from scipy.sparse import csr_matrix
+from sklearn.preprocessing import normalize
 
 from src.stage2_retrieval.query_expansion import _dense_top_k
 
 _BYTE_POPCOUNT = np.array([bin(i).count("1") for i in range(256)], dtype=np.uint8)
+
+
+def build_multimodal_embeddings(
+    E_img: np.ndarray,
+    E_txt: np.ndarray,
+    w_img: float = 1.0,
+    w_txt: float = 1.0,
+) -> np.ndarray:
+    """Build L2-normalized concatenated multimodal embeddings for joint retrieval."""
+    E_mm = np.hstack([
+        np.asarray(E_img, dtype=np.float32) * float(w_img),
+        np.asarray(E_txt, dtype=np.float32) * float(w_txt),
+    ])
+    norms = np.linalg.norm(E_mm, axis=1, keepdims=True)
+    return (E_mm / (norms + 1e-12)).astype(np.float32)
 
 
 def faiss_top_k(
@@ -29,6 +45,8 @@ def faiss_top_k(
 
 def sparse_cosine_top_k(E_tfidf: csr_matrix, k: int, chunk_size: int = 512) -> tuple[np.ndarray, np.ndarray]:
     n = E_tfidf.shape[0]
+    if k <= 0 or n == 0:
+        return np.empty((n, 0), dtype=np.float32), np.empty((n, 0), dtype=np.int64)
     k_eff = min(k, n)
     sims = np.empty((n, k_eff), dtype=np.float32)
     idxs = np.empty((n, k_eff), dtype=np.int64)
@@ -54,9 +72,12 @@ def hamming_distance(h1: str, h2: str) -> int:
 def build_phash_lookup(phash_list: list[str], max_hamming: int = 4, chunk_size: int = 1024) -> list[set[int]]:
     """Find all pairs with pHash Hamming distance <= max_hamming using vectorized XOR popcount."""
     n = len(phash_list)
+    buckets: list[set[int]] = [set() for _ in range(n)]
+    if max_hamming < 0 or n == 0:
+        return buckets
+
     hashes = np.array([int(h, 16) if h else 0 for h in phash_list], dtype=np.uint64)
     valid = np.array([bool(h) for h in phash_list], dtype=bool)
-    buckets: list[set[int]] = [set() for _ in range(n)]
 
     for start in range(0, n, chunk_size):
         end = min(start + chunk_size, n)
@@ -71,34 +92,144 @@ def build_phash_lookup(phash_list: list[str], max_hamming: int = 4, chunk_size: 
     return buckets
 
 
-def _candidates_single_block(
+def _collect_block_context(
+    g_idx: np.ndarray,
+    E_img_blk: np.ndarray,
+    E_txt_blk: np.ndarray,
+    E_tfidf_blk: csr_matrix,
+    phash_blk: list[str],
+    E_mm_blk: np.ndarray | None,
+    K_img: int,
+    K_txt: int,
+    K_tfidf: int,
+    K_mm: int,
+    max_hamming: int,
+    k_nbr2: int,
+    ctx: dict,
+) -> list[tuple[int, int]]:
+    si, ii = faiss_top_k(E_img_blk, K_img + 1) if K_img > 0 else (np.empty((len(g_idx), 0), np.float32), np.empty((len(g_idx), 0), np.int64))
+    st, it = faiss_top_k(E_txt_blk, K_txt + 1) if K_txt > 0 else (np.empty((len(g_idx), 0), np.float32), np.empty((len(g_idx), 0), np.int64))
+    sf, if_ = sparse_cosine_top_k(E_tfidf_blk, K_tfidf + 1) if K_tfidf > 0 else (np.empty((len(g_idx), 0), np.float32), np.empty((len(g_idx), 0), np.int64))
+    if E_mm_blk is not None and K_mm > 0:
+        sm, im = faiss_top_k(E_mm_blk, K_mm + 1)
+    else:
+        sm, im = np.empty((len(g_idx), 0), np.float32), np.empty((len(g_idx), 0), np.int64)
+    ph_b = build_phash_lookup(phash_blk, max_hamming=max_hamming)
+
+    def _fill_channel(sims_mat, idxs_mat, r5_arr, r15_arr, rank_dicts, sp_rows, sp_cols, sp_vals):
+        if sims_mat.shape[1] == 0:
+            return
+        for lu in range(len(g_idx)):
+            gu = int(g_idx[lu])
+            ns = []
+            rk = 1
+            for sc, lv in zip(sims_mat[lu], idxs_mat[lu]):
+                if lv == lu or lv < 0:
+                    continue
+                gv = int(g_idx[lv])
+                rank_dicts[gu][gv] = rk
+                fsc = float(sc)
+                ns.append(fsc)
+                if rk <= k_nbr2:
+                    sp_rows.append(gu)
+                    sp_cols.append(gv)
+                    sp_vals.append(max(fsc, 0.0) ** 2)
+                rk += 1
+            if ns:
+                r5_arr[gu] = float(np.mean(ns[:5]))
+                if r15_arr is not None:
+                    r15_arr[gu] = float(np.mean(ns[:15]))
+
+    _fill_channel(si, ii, ctx["r5_img"], ctx["r15_img"], ctx["rank_img"], ctx["sp_img"][0], ctx["sp_img"][1], ctx["sp_img"][2])
+    _fill_channel(st, it, ctx["r5_txt"], ctx["r15_txt"], ctx["rank_txt"], ctx["sp_txt"][0], ctx["sp_txt"][1], ctx["sp_txt"][2])
+    _fill_channel(sm, im, ctx["r5_mm"], ctx["r15_mm"], ctx["rank_mm"], ctx["sp_mm"][0], ctx["sp_mm"][1], ctx["sp_mm"][2])
+    _fill_channel(sf, if_, ctx["r5_tf"], None, ctx["rank_tf"], ctx["sp_tf"][0], ctx["sp_tf"][1], ctx["sp_tf"][2])
+
+    pairs: list[tuple[int, int]] = []
+    for lu in range(len(g_idx)):
+        gu = int(g_idx[lu])
+        nbrs = set(ii[lu].tolist()) | set(it[lu].tolist()) | set(if_[lu].tolist()) | ph_b[lu]
+        if im.shape[1] > 0:
+            nbrs |= set(im[lu].tolist())
+        nbrs.discard(lu)
+        for lv in sorted(nbrs):
+            gv = int(g_idx[lv])
+            pairs.append((gu, gv))
+            ctx["cand_sets"][gu].add(gv)
+    return pairs
+
+
+def generate_candidates_with_context(
     E_img: np.ndarray,
     E_txt: np.ndarray,
     E_tfidf: csr_matrix,
     phash_list: list[str],
-    K_img: int,
-    K_txt: int,
-    K_tfidf: int,
-    max_hamming: int,
-) -> list[tuple[int, int]]:
-    _, idx_i = faiss_top_k(E_img, K_img + 1) if K_img > 0 else (None, None)
-    _, idx_t = faiss_top_k(E_txt, K_txt + 1) if K_txt > 0 else (None, None)
-    _, idx_f = sparse_cosine_top_k(E_tfidf, K_tfidf + 1) if K_tfidf > 0 else (None, None)
-    phash_buckets = build_phash_lookup(phash_list, max_hamming=max_hamming) if max_hamming >= 0 else [set() for _ in range(len(E_img))]
+    K_img: int = 50,
+    K_txt: int = 50,
+    K_tfidf: int = 35,
+    K_mm: int = 50,
+    E_mm: np.ndarray | None = None,
+    max_hamming: int = 4,
+    k_nbr2: int = 15,
+    folds: np.ndarray | None = None,
+    output_path: str | Path | None = None,
+) -> tuple[list[tuple[int, int]], dict]:
+    """Multi-channel candidate union (Image + Text + Multimodal + TF-IDF + pHash) + retrieval context for Stage 3."""
+    n = len(E_img)
+    if E_mm is None and K_mm > 0:
+        E_mm = build_multimodal_embeddings(E_img, E_txt)
 
-    pairs: list[tuple[int, int]] = []
-    for u in range(len(E_img)):
-        nbrs = set(phash_buckets[u])
-        if idx_i is not None:
-            nbrs.update(idx_i[u].tolist())
-        if idx_t is not None:
-            nbrs.update(idx_t[u].tolist())
-        if idx_f is not None:
-            nbrs.update(idx_f[u].tolist())
-        nbrs.discard(u)
-        for v in sorted(nbrs):
-            pairs.append((u, v))
-    return pairs
+    ctx = {
+        "r5_img": np.zeros(n, dtype=np.float32),
+        "r15_img": np.zeros(n, dtype=np.float32),
+        "r5_txt": np.zeros(n, dtype=np.float32),
+        "r15_txt": np.zeros(n, dtype=np.float32),
+        "r5_mm": np.zeros(n, dtype=np.float32),
+        "r15_mm": np.zeros(n, dtype=np.float32),
+        "r5_tf": np.zeros(n, dtype=np.float32),
+        "rank_img": [{} for _ in range(n)],
+        "rank_txt": [{} for _ in range(n)],
+        "rank_mm": [{} for _ in range(n)],
+        "rank_tf": [{} for _ in range(n)],
+        "cand_sets": [set() for _ in range(n)],
+        "sp_img": ([], [], []),
+        "sp_txt": ([], [], []),
+        "sp_mm": ([], [], []),
+        "sp_tf": ([], [], []),
+    }
+
+    if folds is None:
+        g_idx = np.arange(n, dtype=np.int64)
+        pairs = _collect_block_context(
+            g_idx, E_img, E_txt, E_tfidf, phash_list, E_mm,
+            K_img, K_txt, K_tfidf, K_mm, max_hamming, k_nbr2, ctx,
+        )
+    else:
+        folds_arr = np.asarray(folds)
+        pairs = []
+        for f in np.unique(folds_arr):
+            g_idx = np.where(folds_arr == f)[0]
+            pairs.extend(
+                _collect_block_context(
+                    g_idx,
+                    E_img[g_idx],
+                    E_txt[g_idx],
+                    E_tfidf[g_idx],
+                    [phash_list[i] for i in g_idx],
+                    E_mm[g_idx] if E_mm is not None else None,
+                    K_img, K_txt, K_tfidf, K_mm, max_hamming, k_nbr2, ctx,
+                )
+            )
+
+    for key, mat_key in (("sp_img", "A_img"), ("sp_txt", "A_txt"), ("sp_mm", "A_mm"), ("sp_tf", "A_tf")):
+        rows, cols, vals = ctx.pop(key)
+        mat = csr_matrix((vals, (rows, cols)), shape=(n, n), dtype=np.float32)
+        ctx[mat_key] = normalize(mat, norm="l2", axis=1)
+
+    if output_path is not None:
+        Path(output_path).parent.mkdir(parents=True, exist_ok=True)
+        pd.DataFrame(pairs, columns=["u", "v"]).to_parquet(output_path, index=False)
+    return pairs, ctx
 
 
 def generate_candidates(
@@ -112,30 +243,13 @@ def generate_candidates(
     max_hamming: int = 4,
     folds: np.ndarray | None = None,
     output_path: str | Path | None = None,
+    K_mm: int = 0,
+    E_mm: np.ndarray | None = None,
 ) -> list[tuple[int, int]]:
-    """Multi-channel candidate union (Image + Text + TF-IDF + pHash) within each fold."""
-    if folds is None:
-        pairs = _candidates_single_block(
-            E_img, E_txt, E_tfidf, phash_list, K_img, K_txt, K_tfidf, max_hamming
-        )
-    else:
-        folds_arr = np.asarray(folds)
-        pairs = []
-        for f in np.unique(folds_arr):
-            g_idx = np.where(folds_arr == f)[0]
-            local_pairs = _candidates_single_block(
-                E_img[g_idx],
-                E_txt[g_idx],
-                E_tfidf[g_idx],
-                [phash_list[i] for i in g_idx],
-                K_img,
-                K_txt,
-                K_tfidf,
-                max_hamming,
-            )
-            pairs.extend((int(g_idx[u]), int(g_idx[v])) for u, v in local_pairs)
-
-    if output_path is not None:
-        Path(output_path).parent.mkdir(parents=True, exist_ok=True)
-        pd.DataFrame(pairs, columns=["u", "v"]).to_parquet(output_path, index=False)
+    """Multi-channel candidate union (backward-compatible wrapper)."""
+    pairs, _ = generate_candidates_with_context(
+        E_img, E_txt, E_tfidf, phash_list,
+        K_img=K_img, K_txt=K_txt, K_tfidf=K_tfidf, K_mm=K_mm, E_mm=E_mm,
+        max_hamming=max_hamming, folds=folds, output_path=output_path,
+    )
     return pairs

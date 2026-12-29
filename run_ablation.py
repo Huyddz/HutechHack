@@ -9,13 +9,28 @@ from src.stage0_data.metrics import build_true_groups, compute_pair_metrics, com
 from src.stage0_data.noise_simulator import simulate_noise
 from src.stage0_data.split import make_folds
 from src.stage1_encoders.tfidf_encoder import encode_tfidf
-from src.stage2_retrieval.candidate_gen import generate_candidates
+from src.stage2_retrieval.candidate_gen import (
+    build_multimodal_embeddings,
+    generate_candidates,
+    generate_candidates_with_context,
+)
 from src.stage2_retrieval.query_expansion import alpha_query_expansion
 from src.stage3_rerank.aa_hnm import sample_aa_hnm
 from src.stage3_rerank.feat_eng import FEAT_COLS, build_features_df
-from src.stage3_rerank.gbdt_trainer import train_iterative_reranker
+from src.stage3_rerank.gbdt_trainer import _logit, _sigmoid, train_iterative_reranker
+from src.stage3_rerank.graph_meta import (
+    active_meta_mask,
+    build_graph_meta_features,
+    predict_graph_meta,
+    train_graph_meta_stacker,
+)
 from src.stage3_rerank.modality_dropout import apply_modality_dropout
-from src.stage4_graph.post_process import graph_post_process, tune_threshold
+from src.stage4_graph.post_process import (
+    correlation_cluster_post_process,
+    graph_post_process,
+    tune_correlation_clustering,
+    tune_threshold,
+)
 
 
 def _make_synthetic_dataset(seed: int = 42, n_products: int = 100, dim: int = 64):
@@ -41,7 +56,6 @@ def _make_synthetic_dataset(seed: int = 42, n_products: int = 100, dim: int = 64
         base_txt = rng.normal(size=dim)
         base_txt /= np.linalg.norm(base_txt)
 
-        # Two closely related variants share almost identical base visual features
         for v_idx, (spec, tier) in enumerate(variants[:2]):
             grp_id = f"grp_{p_idx}_{v_idx}"
             phash_base = int(rng.integers(0, 2**63 - 1, dtype=np.uint64))
@@ -55,7 +69,6 @@ def _make_synthetic_dataset(seed: int = 42, n_products: int = 100, dim: int = 64
                 tv = base_txt + rng.normal(scale=0.15, size=dim)
                 iv /= np.linalg.norm(iv)
                 tv /= np.linalg.norm(tv)
-                # Flip 1-2 bits in phash within same variant
                 flip_mask = int(1 << int(rng.integers(0, 16))) if c_idx % 2 == 0 else 0
                 phash = f"{phash_base ^ flip_mask:016x}"
                 rows.append({
@@ -73,7 +86,6 @@ def _make_synthetic_dataset(seed: int = 42, n_products: int = 100, dim: int = 64
     E_img = np.vstack(img_vecs)
     E_txt = np.vstack(txt_vecs)
 
-    # Inject simulated modality noise on 12% of rows
     df_noisy = simulate_noise(df, img_drop_rate=0.12, txt_corrupt_rate=0.12, seed=seed)
     drop_img = df_noisy["is_img_dropped"].to_numpy() == 1
     if drop_img.any():
@@ -93,7 +105,6 @@ def _load_real_data(raw_csv: Path, img_emb_path: Path, txt_emb_path: Path):
 
 def _evaluate_config(
     name: str,
-    test_df: pd.DataFrame,
     val_preds: dict,
     test_preds: dict,
     val_conflicts: set,
@@ -106,27 +117,46 @@ def _evaluate_config(
     cfg: dict,
     prune_conflicts: bool,
     tau_soft: float | None,
+    use_correlation_cluster: bool = False,
 ) -> dict:
     s4 = cfg["stage4"]
-    best_tau, _ = tune_threshold(
-        val_preds,
-        val_conflicts,
-        val_true,
-        val_pids,
-        tau_min=s4["tau_min"],
-        tau_max=s4["tau_max"],
-        tau_steps=s4["tau_steps"],
-        tau_soft=tau_soft,
-        prune_conflicts=prune_conflicts,
-    )
-    pred_groups = graph_post_process(
-        test_preds,
-        test_conflicts,
-        test_pids,
-        tau=best_tau,
-        tau_soft=tau_soft,
-        prune_conflicts=prune_conflicts,
-    )
+    if use_correlation_cluster:
+        best_params, _ = tune_correlation_clustering(
+            val_preds, val_conflicts, val_true, val_pids, missing_reverse=0.0
+        )
+        pred_groups = correlation_cluster_post_process(
+            test_preds, test_conflicts, test_pids,
+            tau_edge=best_params["tau_edge"],
+            tau_merge=best_params["tau_merge"],
+            tau_iso_pair=best_params["tau_iso_pair"],
+            tau_iso_attach=best_params["tau_iso_attach"],
+            conflict_penalty=best_params["conflict_penalty"],
+            max_cluster_size=s4.get("max_cluster_size", 50),
+            missing_reverse=0.0,
+        )
+        best_tau = float(best_params["tau_edge"])
+    else:
+        best_tau, _ = tune_threshold(
+            val_preds,
+            val_conflicts,
+            val_true,
+            val_pids,
+            tau_min=s4["tau_min"],
+            tau_max=s4["tau_max"],
+            tau_steps=s4["tau_steps"],
+            tau_soft=tau_soft,
+            prune_conflicts=prune_conflicts,
+            missing_reverse=0.0,
+        )
+        pred_groups = graph_post_process(
+            test_preds,
+            test_conflicts,
+            test_pids,
+            tau=best_tau,
+            tau_soft=tau_soft,
+            prune_conflicts=prune_conflicts,
+            missing_reverse=0.0,
+        )
     metrics = compute_pair_metrics(test_true, pred_groups)
     metrics["recall_at_k"] = compute_recall_at_k(test_true, test_cand_nbrs)
     metrics["best_tau"] = best_tau
@@ -134,7 +164,8 @@ def _evaluate_config(
     return metrics
 
 
-def _pairs_to_pid_map(df_feats: pd.DataFrame, scores: np.ndarray, pids: list[str]):
+def _pairs_to_pid_map(df_feats: pd.DataFrame, scores: np.ndarray, pids: list[str], use_hard_conflict: bool = True):
+    conf_col = "num_hard_conflict" if (use_hard_conflict and "num_hard_conflict" in df_feats.columns) else "num_conflict"
     preds = {}
     conflicts = set()
     nbrs = {pid: set() for pid in pids}
@@ -142,7 +173,7 @@ def _pairs_to_pid_map(df_feats: pd.DataFrame, scores: np.ndarray, pids: list[str
         df_feats["u"].to_numpy(),
         df_feats["v"].to_numpy(),
         scores,
-        df_feats["num_conflict"].to_numpy(),
+        df_feats[conf_col].to_numpy(),
     ):
         pu, pv = pids[u], pids[v]
         preds[(pu, pv)] = float(sc)
@@ -152,7 +183,13 @@ def _pairs_to_pid_map(df_feats: pd.DataFrame, scores: np.ndarray, pids: list[str
     return preds, conflicts, nbrs
 
 
-def run_ablation(cfg: dict, synthetic: bool = True, raw_csv: Path | None = None, img_emb: Path | None = None, txt_emb: Path | None = None) -> pd.DataFrame:
+def run_ablation(
+    cfg: dict,
+    synthetic: bool = True,
+    raw_csv: Path | None = None,
+    img_emb: Path | None = None,
+    txt_emb: Path | None = None,
+) -> pd.DataFrame:
     seed = cfg["seed"]
     if synthetic:
         df, E_img_raw, E_txt_raw = _make_synthetic_dataset(seed=seed)
@@ -163,46 +200,58 @@ def run_ablation(cfg: dict, synthetic: bool = True, raw_csv: Path | None = None,
         df = make_folds(df, n_splits=cfg["n_folds"], seed=seed)
     attr_df = extract_attributes_df(df)
     attrs = attr_df.to_dict(orient="records")
-    E_tfidf = encode_tfidf(df["title"], word_max_features=cfg["stage1"]["tfidf_max_features"])
-    phash = df["image_phash"].fillna("").astype(str).tolist() if "image_phash" in df.columns else [""] * len(df)
+    E_tfidf, X_word, X_char = encode_tfidf(
+        df["title"],
+        word_max_features=cfg["stage1"]["tfidf_max_features"],
+        char_max_features=cfg["stage1"]["tfidf_max_features"],
+        return_components=True,
+    )
+    phash = df["image_phash"].fillna("").astype(str).tolist()
     folds = df["fold"].to_numpy()
     pids = df["posting_id"].tolist()
     labels_grp = df["label_group"].tolist()
 
-    # Use folds 0..2 for reranker training, fold 3 for Val threshold tuning, fold 4 for Test eval
-    tr_folds = set(range(cfg["n_folds"] - 2))
+    tr_folds = list(range(cfg["n_folds"] - 2))
     val_fold = cfg["n_folds"] - 2
     test_fold = cfg["n_folds"] - 1
 
     s2 = cfg["stage2"]
     E_img_qe = alpha_query_expansion(E_img_raw, k=s2["qe_k"], alpha=s2["qe_alpha"], tau_qe=s2["qe_tau"], folds=folds)
     E_txt_qe = alpha_query_expansion(E_txt_raw, k=s2["qe_k"], alpha=s2["qe_alpha"], tau_qe=s2["qe_tau"], folds=folds)
+    E_mm_raw = build_multimodal_embeddings(E_img_raw, E_txt_raw)
+    E_mm_qe = alpha_query_expansion(
+        E_mm_raw, k=s2.get("qe_mm_k", 4), alpha=s2["qe_alpha"], tau_qe=s2.get("qe_mm_tau", 0.70), folds=folds
+    )
 
-    # C0 candidates: raw Image + Text only, no QE/TF-IDF/pHash
     cands_raw = generate_candidates(
         E_img_raw, E_txt_raw, E_tfidf, [""] * len(df),
-        K_img=s2["K_img"], K_txt=s2["K_txt"], K_tfidf=0, max_hamming=-1, folds=folds,
+        K_img=30, K_txt=30, K_tfidf=0, max_hamming=-1, folds=folds,
     )
-    # C1..C4 candidates: QE + Image + Text + TF-IDF + pHash union
-    cands_qe = generate_candidates(
+    cands_qe, ctx_qe = generate_candidates_with_context(
         E_img_qe, E_txt_qe, E_tfidf, phash,
-        K_img=s2["K_img"], K_txt=s2["K_txt"], K_tfidf=s2["K_tfidf"], max_hamming=s2["phash_max_hamming"], folds=folds,
+        K_img=s2["K_img"], K_txt=s2["K_txt"], K_tfidf=s2["K_tfidf"],
+        K_mm=s2.get("K_mm", 50), E_mm=E_mm_qe,
+        max_hamming=s2["phash_max_hamming"], folds=folds,
     )
 
-    def _split_pairs(pairs, E_i, E_t):
+    def _split_pairs(pairs, E_i, E_t, E_ir=None, E_tr=None, E_m=None, ctx=None):
         feats = build_features_df(
             pairs, E_i, E_t, E_tfidf, phash, attrs,
             labels=[int(labels_grp[u] == labels_grp[v]) for u, v in pairs],
             tol=cfg["stage0"]["attr_tol"],
+            E_img_raw=E_ir, E_txt_raw=E_tr, E_mm=E_m,
+            X_word=X_word, X_char=X_char, retrieval_ctx=ctx,
         )
         u_folds = folds[feats["u"].to_numpy()]
-        tr_df = feats[np.isin(u_folds, list(tr_folds))].reset_index(drop=True)
+        tr_df = feats[np.isin(u_folds, tr_folds)].reset_index(drop=True)
         va_df = feats[u_folds == val_fold].reset_index(drop=True)
         te_df = feats[u_folds == test_fold].reset_index(drop=True)
-        return tr_df, va_df, te_df
+        return feats, tr_df, va_df, te_df
 
-    _, va_raw, te_raw = _split_pairs(cands_raw, E_img_raw, E_txt_raw)
-    tr_qe, va_qe, te_qe = _split_pairs(cands_qe, E_img_qe, E_txt_qe)
+    _, _, va_raw, te_raw = _split_pairs(cands_raw, E_img_raw, E_txt_raw)
+    all_qe, tr_qe, va_qe, te_qe = _split_pairs(
+        cands_qe, E_img_qe, E_txt_qe, E_img_raw, E_txt_raw, E_mm_qe, ctx_qe
+    )
 
     val_df = df[df["fold"] == val_fold]
     test_df = df[df["fold"] == test_fold]
@@ -211,47 +260,97 @@ def run_ablation(cfg: dict, synthetic: bool = True, raw_csv: Path | None = None,
 
     results = []
 
-    # C0: Baseline (avg raw image + text cosine)
     va_p0, va_c0, _ = _pairs_to_pid_map(va_raw, 0.5 * (va_raw["s_img"] + va_raw["s_txt"]).to_numpy(), pids)
     te_p0, te_c0, te_n0 = _pairs_to_pid_map(te_raw, 0.5 * (te_raw["s_img"] + te_raw["s_txt"]).to_numpy(), pids)
-    results.append(_evaluate_config("C0_baseline", test_df, va_p0, te_p0, va_c0, te_c0, val_true, test_true, val_pids, test_pids, te_n0, cfg, False, None))
+    results.append(_evaluate_config("C0_baseline", va_p0, te_p0, va_c0, te_c0, val_true, test_true, val_pids, test_pids, te_n0, cfg, False, None))
 
-    # C1: + alpha-QE + TF-IDF + pHash
     s_va1 = (0.4 * va_qe["s_img"] + 0.4 * va_qe["s_txt"] + 0.2 * va_qe["s_tfidf"]).to_numpy()
     s_te1 = (0.4 * te_qe["s_img"] + 0.4 * te_qe["s_txt"] + 0.2 * te_qe["s_tfidf"]).to_numpy()
     va_p1, va_c1, _ = _pairs_to_pid_map(va_qe, s_va1, pids)
     te_p1, te_c1, te_n1 = _pairs_to_pid_map(te_qe, s_te1, pids)
-    results.append(_evaluate_config("C1_plus_qe_tfidf", test_df, va_p1, te_p1, va_c1, te_c1, val_true, test_true, val_pids, test_pids, te_n1, cfg, False, None))
+    results.append(_evaluate_config("C1_plus_qe_tfidf", va_p1, te_p1, va_c1, te_c1, val_true, test_true, val_pids, test_pids, te_n1, cfg, False, None))
 
     s3 = cfg["stage3"]
-    # C2: + GBDT Reranker (uniform negative sample, no AA-HNM, no Dropout, no Iterative Hard Mining)
+    backend_fast = "lightgbm" if synthetic else s3["gbdt_backend"]
+    n_est_eff = min(s3["n_estimators"], 250) if synthetic else s3["n_estimators"]
+
     pos_c2 = tr_qe[tr_qe["label"] == 1]
     neg_c2 = tr_qe[tr_qe["label"] == 0]
     neg_c2 = neg_c2.sample(n=min(len(neg_c2), len(pos_c2) * s3["neg_pos_ratio"]), random_state=seed)
     tr_c2 = pd.concat([pos_c2, neg_c2], ignore_index=True).sample(frac=1.0, random_state=seed)
     m_c2 = train_iterative_reranker(
-        tr_c2, va_qe, FEAT_COLS, backend=s3["gbdt_backend"],
-        n_estimators=s3["n_estimators"], learning_rate=s3["learning_rate"],
+        tr_c2, va_qe, FEAT_COLS, backend="lightgbm",
+        n_estimators=n_est_eff, learning_rate=s3["learning_rate"],
         num_leaves=s3["num_leaves"], seed=seed, iterative_hard_mining=False,
     )
     va_p2, va_c2, _ = _pairs_to_pid_map(va_qe, m_c2.predict_proba(va_qe[FEAT_COLS])[:, 1], pids)
     te_p2, te_c2, te_n2 = _pairs_to_pid_map(te_qe, m_c2.predict_proba(te_qe[FEAT_COLS])[:, 1], pids)
-    results.append(_evaluate_config("C2_plus_rerank_attrs", test_df, va_p2, te_p2, va_c2, te_c2, val_true, test_true, val_pids, test_pids, te_n2, cfg, False, None))
+    results.append(_evaluate_config("C2_plus_rerank_attrs", va_p2, te_p2, va_c2, te_c2, val_true, test_true, val_pids, test_pids, te_n2, cfg, False, None))
 
-    # C3: + AA-HNM + Modality Dropout + Iterative Hard Mining (no Conflict Pruning)
-    tr_c3 = sample_aa_hnm(tr_qe, lam=s3["aa_hnm_lambda"], neg_pos_ratio=s3["neg_pos_ratio"], beta=s3["conflict_weight_beta"], seed=seed)
-    tr_c3 = apply_modality_dropout(tr_c3, p_drop_img=s3["p_drop_img"], p_drop_txt=s3["p_drop_txt"], seed=seed)
-    m_c3 = train_iterative_reranker(
-        tr_c3, va_qe, FEAT_COLS, backend=s3["gbdt_backend"],
-        n_estimators=s3["n_estimators"], learning_rate=s3["learning_rate"],
-        num_leaves=s3["num_leaves"], seed=seed, iterative_hard_mining=True,
-    )
-    va_p3, va_c3, _ = _pairs_to_pid_map(va_qe, m_c3.predict_proba(va_qe[FEAT_COLS])[:, 1], pids)
-    te_p3, te_c3, te_n3 = _pairs_to_pid_map(te_qe, m_c3.predict_proba(te_qe[FEAT_COLS])[:, 1], pids)
-    results.append(_evaluate_config("C3_plus_aahnm_dropout", test_df, va_p3, te_p3, va_c3, te_c3, val_true, test_true, val_pids, test_pids, te_n3, cfg, False, None))
+    u_all_folds = folds[all_qe["u"].to_numpy()]
+    p_s3_all = np.zeros(len(all_qe), dtype=np.float32)
+    va_mask_all = (u_all_folds == val_fold)
+    te_mask_all = (u_all_folds == test_fold)
+    va_logits = np.zeros(int(va_mask_all.sum()), dtype=np.float64)
+    te_logits = np.zeros(int(te_mask_all.sum()), dtype=np.float64)
 
-    # C4: Full Pipeline (+ Stage 4 Conflict-Aware Edge Pruning + Isolated Fallback)
-    results.append(_evaluate_config("C4_full_pipeline", test_df, va_p3, te_p3, va_c3, te_c3, val_true, test_true, val_pids, test_pids, te_n3, cfg, True, cfg["stage4"]["tau_soft"]))
+    for oof_f in tr_folds:
+        in_folds = [x for x in tr_folds if x != oof_f]
+        tr_sub = all_qe[np.isin(u_all_folds, in_folds)]
+        oof_sub = all_qe[u_all_folds == oof_f]
+        tr_s = sample_aa_hnm(
+            tr_sub, lam=s3["aa_hnm_lambda"], neg_pos_ratio=s3["neg_pos_ratio"],
+            beta=s3["conflict_weight_beta"], seed=seed + oof_f,
+        )
+        tr_s = apply_modality_dropout(
+            tr_s, p_drop_img=s3["p_drop_img"], p_drop_txt=s3["p_drop_txt"],
+            seed=seed + oof_f, mode=s3.get("dropout_mode", "augment"),
+        )
+        m_fold = train_iterative_reranker(
+            tr_s, oof_sub, FEAT_COLS, backend=backend_fast,
+            n_estimators=n_est_eff, learning_rate=s3["learning_rate"],
+            num_leaves=s3["num_leaves"], seed=seed + oof_f, iterative_hard_mining=False,
+        )
+        p_s3_all[u_all_folds == oof_f] = m_fold.predict_proba(oof_sub[FEAT_COLS])[:, 1].astype(np.float32)
+        va_logits += _logit(m_fold.predict_proba(va_qe[FEAT_COLS])[:, 1]) / len(tr_folds)
+        te_logits += _logit(m_fold.predict_proba(te_qe[FEAT_COLS])[:, 1]) / len(tr_folds)
+
+    p_va_s3 = _sigmoid(va_logits).astype(np.float32)
+    p_te_s3 = _sigmoid(te_logits).astype(np.float32)
+    p_s3_all[va_mask_all] = p_va_s3
+    p_s3_all[te_mask_all] = p_te_s3
+
+    va_p3, va_c3, _ = _pairs_to_pid_map(va_qe, p_va_s3, pids)
+    te_p3, te_c3, te_n3 = _pairs_to_pid_map(te_qe, p_te_s3, pids)
+    results.append(_evaluate_config("C3_plus_aahnm_dropout", va_p3, te_p3, va_c3, te_c3, val_true, test_true, val_pids, test_pids, te_n3, cfg, False, None))
+
+    if s3.get("use_graph_meta", True):
+        meta_all = build_graph_meta_features(all_qe, p_s3_all, n_nodes=len(df))
+        act_mask = active_meta_mask(meta_all)
+        tr_meta_mask = np.isin(u_all_folds, tr_folds) & act_mask
+        va_meta_mask = va_mask_all & act_mask
+        y_all_np = all_qe["label"].to_numpy()
+        if int(y_all_np[tr_meta_mask].sum()) >= 10 and int((y_all_np[tr_meta_mask] == 0).sum()) >= 10:
+            meta_model = train_graph_meta_stacker(
+                meta_all.loc[tr_meta_mask], y_all_np[tr_meta_mask],
+                meta_all.loc[va_meta_mask] if va_meta_mask.any() else None,
+                y_all_np[va_meta_mask] if va_meta_mask.any() else None,
+                seed=seed, use_ensemble=(not synthetic),
+            )
+            p_va_c4 = predict_graph_meta(meta_model, meta_all.loc[va_mask_all].reset_index(drop=True))
+            p_te_c4 = predict_graph_meta(meta_model, meta_all.loc[te_mask_all].reset_index(drop=True))
+        else:
+            p_va_c4, p_te_c4 = p_va_s3, p_te_s3
+    else:
+        p_va_c4, p_te_c4 = p_va_s3, p_te_s3
+
+    va_p4, va_c4, _ = _pairs_to_pid_map(va_qe, p_va_c4, pids)
+    te_p4, te_c4, te_n4 = _pairs_to_pid_map(te_qe, p_te_c4, pids)
+    results.append(_evaluate_config(
+        "C4_full_pipeline", va_p4, te_p4, va_c4, te_c4,
+        val_true, test_true, val_pids, test_pids, te_n4,
+        cfg, True, cfg["stage4"]["tau_soft"], use_correlation_cluster=True,
+    ))
 
     res_df = pd.DataFrame(results)[["config", "precision", "recall", "pair_f1", "rowwise_f1", "recall_at_k", "best_tau"]]
     return res_df
