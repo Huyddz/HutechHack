@@ -646,7 +646,7 @@
 
   <script>
     // Support hosted Netlify frontend (?api=https://...), file:// preview, and local http:// serving
-    const DEFAULT_REMOTE_API = 'https://trails-terminology-coaching-peterson.trycloudflare.com';
+    const DEFAULT_REMOTE_API = 'https://blinks-radar-grandma.ngrok-free.dev';
     const API_POINTER_URL = 'https://productmatch-url-pointer.productmatch-huy.workers.dev';
     const _apiParam = new URLSearchParams(window.location.search).get('api');
     if (_apiParam) {
@@ -666,8 +666,9 @@
         const res = await fetch(API_POINTER_URL, { cache: 'no-store' });
         if (!res.ok) return;
         const data = await res.json();
-        if (typeof data?.url === 'string' && /^https:\/\/[a-z0-9-]+\.trycloudflare\.com$/i.test(data.url)) {
-          API_BASE = data.url;
+        if (typeof data?.url === 'string' && /^https:\/\/[a-z0-9-]+\.(trycloudflare\.com|ngrok-free\.dev)$/i.test(data.url)) {
+          const h = await fetch(`${data.url}/api/health`, { cache: 'no-store', signal: AbortSignal.timeout(3000) });
+          if (h.ok) API_BASE = data.url;
         }
       } catch (_) {}
     }
