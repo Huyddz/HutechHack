@@ -263,7 +263,12 @@ def get_random_sample():
 def get_status():
     img_name = str(engine.cfg.get("img_model_name", "")).lower()
     img_label = "SigLIP2-Base" if "siglip2" in img_name else ("SigLIP" if "siglip" in img_name else "ConvNeXt-Small")
-    reranker_label = "LightGBM + CatBoost (adaptive)" if engine.cb_reranker is not None else "LightGBM"
+    opt_active = bool(getattr(engine, "opt_cfg", None) and getattr(engine, "opt_models", None))
+    reranker_label = (
+        "LightGBM + CatBoost 81-feat (3-fold)"
+        if opt_active
+        else ("LightGBM + CatBoost (adaptive)" if engine.cb_reranker is not None else "LightGBM")
+    )
     k_top = engine.cfg.get("k_top", 30)
     return {
         "gallery_size": int(len(engine.gallery_df)),
@@ -273,10 +278,10 @@ def get_status():
         "device": engine.device.upper(),
         "best_tau": engine.cfg.get("best_tau"),
         "tau_by_mode": engine.cfg.get("tau_by_mode"),
-        "val_f1_clean": engine.cfg.get("val_f1_clean"),
+        "val_f1_clean": engine.opt_cfg.get("val_rowwise_f1") if opt_active else engine.cfg.get("val_f1_clean"),
         "emb_dim": engine.cfg.get("emb_dim"),
         "img_size": engine.cfg.get("img_size"),
-        "feature_count": len(engine.cfg.get("feature_cols", [])),
+        "feature_count": len(engine.opt_cfg.get("stage3_feature_cols", [])) if opt_active else len(engine.cfg.get("feature_cols", [])),
         "security_mode": "Protected" if API_KEY else "Public Demo",
         "auth_required": bool(API_KEY),
         "architecture": {
