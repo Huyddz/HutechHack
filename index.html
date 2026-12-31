@@ -171,6 +171,9 @@
           <span id="navStatusDot" class="w-2 h-2 bg-slate-400"></span>
           <span id="navStatusText">Đang kiểm tra API...</span>
         </div>
+        <button type="button" id="btnEndpointToggle" onclick="toggleEndpointMode()" class="hidden sm:inline-flex items-center px-2.5 py-1.5 border border-line hover:border-ink text-[12px] font-mono text-ink transition-colors" title="Chuyển nhanh giữa Cloud API và Localhost dự phòng">
+          Cloud
+        </button>
         <a href="#workspace" class="px-4 py-2 bg-ink hover:bg-cobalt text-white text-[13px] font-medium transition-colors active:scale-[0.98]">
           Mở công cụ
         </a>
@@ -416,15 +419,26 @@
                 <h3 class="font-display font-bold text-lg text-ink">Dữ liệu truy vấn</h3>
                 <p class="text-[14px] text-muted mt-0.5">Cung cấp ảnh, tiêu đề hoặc cả hai phương thức để bắt đầu.</p>
               </div>
-              <button type="button" onclick="loadRandomSample()" id="btnRandom" class="inline-flex items-center gap-2 px-4 py-2 border border-line hover:border-ink text-ink text-[14px] font-medium transition-colors active:scale-[0.98]">
-                <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-                  <polyline points="16 3 21 3 21 8"></polyline>
-                  <line x1="4" y1="20" x2="21" y2="3"></line>
-                  <polyline points="21 16 21 21 16 21"></polyline>
-                  <line x1="15" y1="15" x2="21" y2="21"></line>
-                </svg>
-                Lấy mẫu ngẫu nhiên
-              </button>
+              <div class="flex flex-wrap items-center gap-2">
+                <button type="button" onclick="loadPreset('abo')" class="px-3 py-1.5 border border-line hover:border-cobalt text-[12px] font-medium text-ink transition-colors">
+                  Ca chuẩn: Ảnh ABO
+                </button>
+                <button type="button" onclick="loadPreset('short')" class="px-3 py-1.5 border border-line hover:border-cobalt text-[12px] font-medium text-ink transition-colors">
+                  Ca khó: &ldquo;smart watch&rdquo;
+                </button>
+                <button type="button" onclick="loadPreset('gray')" class="px-3 py-1.5 border border-line hover:border-cobalt text-[12px] font-medium text-ink transition-colors">
+                  Ca khó: Vùng xám 64GB
+                </button>
+                <button type="button" onclick="loadRandomSample()" id="btnRandom" class="inline-flex items-center gap-1.5 px-3 py-1.5 border border-line hover:border-ink text-ink text-[12px] font-medium transition-colors active:scale-[0.98]">
+                  <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                    <polyline points="16 3 21 3 21 8"></polyline>
+                    <line x1="4" y1="20" x2="21" y2="3"></line>
+                    <polyline points="21 16 21 21 16 21"></polyline>
+                    <line x1="15" y1="15" x2="21" y2="21"></line>
+                  </svg>
+                  Ngẫu nhiên
+                </button>
+              </div>
             </div>
 
             <div class="grid grid-cols-1 md:grid-cols-12 gap-6 py-6">
@@ -530,25 +544,35 @@
           </div>
         </div>
 
-        <!-- Results Grid (flat lists, hairline rows, zero nested cards) -->
-        <div class="grid grid-cols-1 lg:grid-cols-12 gap-8">
-          <div class="lg:col-span-6">
-            <div class="flex items-baseline justify-between border-b-2 border-ink pb-3 mb-4">
-              <h3 class="font-display font-bold text-lg text-ink">Sản phẩm trùng khớp</h3>
+        <!-- 3-Zone HITL Results Grid (flat lists, hairline rows, zero nested cards) -->
+        <div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
+          <div class="lg:col-span-4">
+            <div class="flex items-baseline justify-between border-b-2 border-emerald-700 pb-3 mb-4">
+              <h3 class="font-display font-bold text-base text-ink">Tự động gộp</h3>
               <span id="matchCount" class="font-mono text-[14px] font-semibold text-emerald-700">0</span>
             </div>
             <div id="matchList" class="divide-y divide-line border-b border-line">
-              <p class="text-[15px] text-muted py-10">Chưa có kết quả. Hãy nạp dữ liệu và chạy đối sánh.</p>
+              <p class="text-[14px] text-muted py-10">Chưa có kết quả. Hãy chạy đối sánh hoặc chọn preset demo phía trên.</p>
             </div>
           </div>
 
-          <div class="lg:col-span-6">
-            <div class="flex items-baseline justify-between border-b-2 border-line pb-3 mb-4">
-              <h3 class="font-display font-bold text-lg text-ink">Ứng viên gần giống bị loại</h3>
+          <div class="lg:col-span-4">
+            <div class="flex items-baseline justify-between border-b-2 border-amber-600 pb-3 mb-4">
+              <h3 class="font-display font-bold text-base text-ink">Cần người duyệt <span class="text-[12px] font-normal text-muted">(Vùng xám)</span></h3>
+              <span id="reviewCount" class="font-mono text-[14px] font-semibold text-amber-700">0</span>
+            </div>
+            <div id="reviewList" class="divide-y divide-line border-b border-line">
+              <p class="text-[14px] text-muted py-10">Các cặp trong vùng &tau;_low &le; P &lt; &tau;_high hoặc điểm cao có mâu thuẫn sẽ hiện tại đây để Duyệt / Từ chối.</p>
+            </div>
+          </div>
+
+          <div class="lg:col-span-4">
+            <div class="flex items-baseline justify-between border-b-2 border-red-600 pb-3 mb-4">
+              <h3 class="font-display font-bold text-base text-ink">Tự động loại / Xung đột</h3>
               <span id="rejectCount" class="font-mono text-[14px] font-semibold text-red-600">0</span>
             </div>
             <div id="rejectList" class="divide-y divide-line border-b border-line">
-              <p class="text-[15px] text-muted py-10">Các cặp mâu thuẫn thuộc tính hoặc dưới ngưỡng &tau; sẽ liệt kê tại đây.</p>
+              <p class="text-[14px] text-muted py-10">Các cặp bị người dùng loại (must_not_link), mâu thuẫn cứng hoặc dưới &tau;_low.</p>
             </div>
           </div>
         </div>
@@ -645,32 +669,114 @@
   <div id="toast" role="status" class="fixed bottom-6 right-6 z-50 hidden max-w-sm px-5 py-3.5 text-[14px] font-medium shadow-lg border transition-all"></div>
 
   <script>
-    // Support hosted Netlify frontend (?api=https://...), file:// preview, and local http:// serving
-    const DEFAULT_REMOTE_API = 'https://blinks-radar-grandma.ngrok-free.dev';
+    // Multi-endpoint fallback + lazy Worker refresh (sessionStorage TTL 10 min)
+    const LOCAL_BACKUP_API = 'http://127.0.0.1:8000';
+    const DEFAULT_REMOTE_API = 'https://destiny-ppm-katie-nelson.trycloudflare.com';
     const API_POINTER_URL = 'https://productmatch-url-pointer.productmatch-huy.workers.dev';
+    const CACHE_KEY = 'pm_worker_url_cache';
+    const CACHE_TTL_MS = 10 * 60 * 1000;
     const _apiParam = new URLSearchParams(window.location.search).get('api');
     if (_apiParam) {
       localStorage.setItem('pm_api_base', _apiParam.replace(/\/+$/, ''));
     }
-    const _savedApi = localStorage.getItem('pm_api_base') || '';
     const _isLocalHost = ['127.0.0.1', 'localhost'].includes(window.location.hostname);
-    let API_BASE = _savedApi || (
-      window.location.protocol === 'file:'
-        ? 'http://127.0.0.1:8000'
-        : (_isLocalHost ? '' : DEFAULT_REMOTE_API)
+    let _endpointMode = localStorage.getItem('pm_endpoint_mode') || (_isLocalHost ? 'local' : 'cloud');
+    let API_BASE = localStorage.getItem('pm_api_base') || (
+      window.location.protocol === 'file:' || _endpointMode === 'local'
+        ? (_isLocalHost ? '' : LOCAL_BACKUP_API)
+        : DEFAULT_REMOTE_API
     );
+    let lastQueryId = '';
 
-    async function resolveRemoteApi() {
-      if (_savedApi || _isLocalHost || window.location.protocol === 'file:') return;
+    function _syncEndpointBadge() {
+      const btn = document.getElementById('btnEndpointToggle');
+      if (!btn) return;
+      const isLoc = _endpointMode === 'local' || API_BASE === LOCAL_BACKUP_API || (_isLocalHost && API_BASE === '');
+      btn.textContent = isLoc ? 'Localhost' : 'Cloud';
+      btn.className = `hidden sm:inline-flex items-center px-2.5 py-1.5 border text-[12px] font-mono transition-colors ${
+        isLoc ? 'border-amber-600 text-amber-700 bg-amber-50' : 'border-line hover:border-ink text-ink'
+      }`;
+    }
+
+    function toggleEndpointMode() {
+      localStorage.removeItem('pm_api_base');
+      _endpointMode = _endpointMode === 'local' ? 'cloud' : 'local';
+      localStorage.setItem('pm_endpoint_mode', _endpointMode);
+      API_BASE = _endpointMode === 'local' ? (_isLocalHost ? '' : LOCAL_BACKUP_API) : DEFAULT_REMOTE_API;
+      _syncEndpointBadge();
+      showToast(_endpointMode === 'local' ? 'Đã chuyển sang Localhost (Backup).' : 'Đã chuyển sang Cloud API.');
+      resolveRemoteApi(true).finally(() => loadSystemStatus(true));
+    }
+
+    function _readWorkerCache() {
       try {
-        const res = await fetch(API_POINTER_URL, { cache: 'no-store' });
-        if (!res.ok) return;
-        const data = await res.json();
-        if (typeof data?.url === 'string' && /^https:\/\/[a-z0-9-]+\.(trycloudflare\.com|ngrok-free\.dev)$/i.test(data.url)) {
-          const h = await fetch(`${data.url}/api/health`, { cache: 'no-store', signal: AbortSignal.timeout(3000) });
-          if (h.ok) API_BASE = data.url;
+        const raw = JSON.parse(sessionStorage.getItem(CACHE_KEY) || 'null');
+        if (raw && raw.url && Date.now() - raw.ts < CACHE_TTL_MS) return raw.url;
+      } catch (_) {}
+      return '';
+    }
+
+    async function _probeHealth(base, ms = 2500) {
+      const target = base ? `${base}/api/health` : '/api/health';
+      const r = await fetch(target, { cache: 'no-store', signal: AbortSignal.timeout(ms) });
+      return r.ok;
+    }
+
+    async function resolveRemoteApi(forceRefresh = false) {
+      _syncEndpointBadge();
+      const saved = localStorage.getItem('pm_api_base') || '';
+      if (saved) { API_BASE = saved; return; }
+      if (_endpointMode === 'local') {
+        API_BASE = _isLocalHost ? '' : LOCAL_BACKUP_API;
+        _syncEndpointBadge();
+        return;
+      }
+      if (window.location.protocol === 'file:') { API_BASE = LOCAL_BACKUP_API; return; }
+
+      const cached = !forceRefresh ? _readWorkerCache() : '';
+      if (cached) { API_BASE = cached; return; }
+
+      const candidates = [];
+      try {
+        const res = await fetch(API_POINTER_URL, { signal: AbortSignal.timeout(3000) });
+        if (res.ok) {
+          const data = await res.json();
+          if (typeof data?.url === 'string' && /^https:\/\/[a-z0-9-]+\.(trycloudflare\.com|ngrok-free\.dev)$/i.test(data.url)) {
+            candidates.push(data.url);
+          }
         }
       } catch (_) {}
+      candidates.push(DEFAULT_REMOTE_API, _isLocalHost ? '' : LOCAL_BACKUP_API);
+
+      for (const c of [...new Set(candidates)]) {
+        try {
+          if (await _probeHealth(c)) {
+            API_BASE = c;
+            if (c.startsWith('https://')) {
+              sessionStorage.setItem(CACHE_KEY, JSON.stringify({ url: c, ts: Date.now() }));
+            }
+            _syncEndpointBadge();
+            return;
+          }
+        } catch (_) {}
+      }
+    }
+
+    async function apiFetch(path, opts = {}) {
+      const res = await fetch(apiUrl(path), opts).catch(async (err) => {
+        if (_endpointMode === 'cloud' && !localStorage.getItem('pm_api_base')) {
+          sessionStorage.removeItem(CACHE_KEY);
+          await resolveRemoteApi(true);
+          return fetch(apiUrl(path), opts);
+        }
+        throw err;
+      });
+      if ((res.status === 502 || res.status === 530) && _endpointMode === 'cloud' && !localStorage.getItem('pm_api_base')) {
+        sessionStorage.removeItem(CACHE_KEY);
+        await resolveRemoteApi(true);
+        return fetch(apiUrl(path), opts);
+      }
+      return res;
     }
     let defaultTau = 0.75;
     let tauManuallySet = false;
@@ -844,7 +950,7 @@
 
     async function loadSystemStatus(manualRetry = false) {
       try {
-        const res = await fetch(apiUrl('/api/status'), { headers: authHeaders() });
+        const res = await apiFetch('/api/status', { headers: authHeaders() });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const s = await res.json();
         defaultTau = s.best_tau ?? 0.75;
@@ -925,7 +1031,7 @@
       const btn = document.getElementById('btnRandom');
       btn.disabled = true;
       try {
-        const res = await fetch(apiUrl('/api/random-sample'), { headers: authHeaders() });
+        const res = await apiFetch('/api/random-sample', { headers: authHeaders() });
         if (!res.ok) throw new Error('Không lấy được mẫu ngẫu nhiên.');
         const data = await res.json();
         document.getElementById('titleInput').value = data.title;
@@ -966,12 +1072,54 @@
       }
     }
 
+    async function loadPreset(kind) {
+      resetQuery();
+      if (kind === 'abo') {
+        const imgName = 'abo/B07G2SKRG1.jpg';
+        document.getElementById('sampleImgName').value = imgName;
+        document.getElementById('chkNoTxt').checked = true;
+        const img = document.getElementById('previewImg');
+        img.src = apiUrl('/images/' + imgName.split('/').map(encodeURIComponent).join('/'));
+        img.classList.remove('hidden');
+        document.getElementById('dropHint').classList.add('hidden');
+        document.getElementById('btnClearImg').classList.remove('hidden');
+      } else if (kind === 'short') {
+        document.getElementById('titleInput').value = 'smart watch';
+        document.getElementById('chkNoImg').checked = true;
+      } else if (kind === 'gray') {
+        document.getElementById('titleInput').value = 'apple iphone 8 64gb';
+        document.getElementById('chkNoImg').checked = true;
+      }
+      await runSearch();
+    }
+
+    async function sendFeedback(candidateId, decision, btnEl) {
+      if (!lastQueryId) { showToast('Không xác định được truy vấn hiện tại.', true); return; }
+      const fd = new FormData();
+      fd.append('query_id', lastQueryId);
+      fd.append('candidate_id', candidateId);
+      fd.append('decision', decision);
+      fd.append('reason', decision === 'reject' ? 'manual_reject_ui' : 'manual_match_ui');
+      try {
+        const res = await apiFetch('/api/feedback', { method: 'POST', headers: authHeaders(), body: fd });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || 'Gửi phản hồi thất bại.');
+        const card = btnEl.closest('article');
+        if (card) card.style.opacity = '0.45';
+        btnEl.closest('.flex')?.remove();
+        showToast(decision === 'reject' ? 'Đã thêm vào must_not_link (chặn ghép lại).' : 'Đã duyệt khớp (lưu phản hồi).');
+      } catch (err) {
+        showToast(err.message || 'Lỗi gửi phản hồi.', true);
+      }
+    }
+
     async function runSearch() {
       const btn = document.getElementById('btnSearch');
       const txt = document.getElementById('btnSearchText');
       btn.disabled = true;
       txt.textContent = 'Đang đối sánh...';
       renderSkeletons('matchList', 3);
+      renderSkeletons('reviewList', 2);
       renderSkeletons('rejectList', 2);
 
       const fd = new FormData();
@@ -987,17 +1135,18 @@
       }
 
       try {
-        const res = await fetch(apiUrl('/api/search'), { method: 'POST', headers: authHeaders(), body: fd });
+        const res = await apiFetch('/api/search', { method: 'POST', headers: authHeaders(), body: fd });
         const out = await res.json();
         if (!res.ok) throw new Error(out.detail || 'Lỗi khi chạy đối sánh.');
         renderResult(out);
       } catch (err) {
         const msg = err.message === 'Failed to fetch'
-          ? 'Mất kết nối API. Hãy khởi chạy ./start.sh rồi thử lại.'
+          ? 'Mất kết nối API. Hãy chuyển sang Localhost hoặc chạy ./start.sh.'
           : err.message;
         showToast(msg, true);
         if (err.message === 'Failed to fetch') setApiConnectionState(false);
-        document.getElementById('matchList').innerHTML = `<p class="text-[15px] text-muted py-10">${escapeHtml(msg)}</p>`;
+        document.getElementById('matchList').innerHTML = `<p class="text-[14px] text-muted py-10">${escapeHtml(msg)}</p>`;
+        document.getElementById('reviewList').innerHTML = '';
         document.getElementById('rejectList').innerHTML = '';
       } finally {
         btn.disabled = false;
@@ -1040,21 +1189,31 @@
         </div>
       `;
 
+      lastQueryId = out.query_id || '';
+      const reviewItems = out.needs_review || [];
       document.getElementById('matchCount').textContent = out.matches.length;
+      document.getElementById('reviewCount').textContent = reviewItems.length;
       document.getElementById('rejectCount').textContent = out.rejected_hard_negatives.length;
 
       document.getElementById('matchList').innerHTML = out.matches.map(rowTemplate).join('')
-        || '<p class="text-[15px] text-muted py-10">Không có sản phẩm nào đạt ngưỡng &tau; hiện tại. Thử giảm nhẹ &tau;.</p>';
+        || '<p class="text-[14px] text-muted py-10">Không có sản phẩm nào đạt ngưỡng &tau;_high.</p>';
+      document.getElementById('reviewList').innerHTML = reviewItems.map(rowTemplate).join('')
+        || '<p class="text-[14px] text-muted py-10">Không có ứng viên trong vùng xám.</p>';
       document.getElementById('rejectList').innerHTML = out.rejected_hard_negatives.map(rowTemplate).join('')
-        || '<p class="text-[15px] text-muted py-10">Không có ứng viên mâu thuẫn thuộc tính gần ngưỡng.</p>';
+        || '<p class="text-[14px] text-muted py-10">Không có ứng viên bị loại hoặc mâu thuẫn cứng.</p>';
     }
 
     function rowTemplate(item) {
       const isMatch = item.decision === 'MATCH';
+      const isReview = item.decision === 'NEEDS_REVIEW' || item.decision === 'NEEDS_REVIEW_CONFLICT';
       const pct = Math.max(0, Math.min(100, item.match_prob * 100));
       const label = isMatch
-        ? `MATCH · ${pct.toFixed(1)}%`
-        : `${item.decision === 'REJECTED_CONFLICT' ? 'XUNG ĐỘT THUỘC TÍNH' : 'DƯỚI NGƯỠNG'} · ${pct.toFixed(1)}%`;
+        ? `AUTO MATCH · ${pct.toFixed(1)}%`
+        : isReview
+          ? `${item.decision === 'NEEDS_REVIEW_CONFLICT' ? 'CẦN DUYỆT (XUNG ĐỘT)' : 'VÙNG XÁM'} · ${pct.toFixed(1)}%`
+          : `${item.decision === 'REJECTED_FEEDBACK' ? 'MUST-NOT-LINK' : (item.decision === 'REJECTED_CONFLICT' ? 'XUNG ĐỘT' : 'DƯỚI NGƯỠNG')} · ${pct.toFixed(1)}%`;
+      const toneText = isMatch ? 'text-emerald-700' : (isReview ? 'text-amber-700' : 'text-red-600');
+      const toneBar = isMatch ? 'bg-emerald-600' : (isReview ? 'bg-amber-500' : 'bg-red-600');
       const grp = item.label_group !== null && item.label_group !== undefined
         ? `<span class="font-mono text-[12px] text-muted">Group ${escapeHtml(item.label_group)}</span>`
         : '';
@@ -1064,31 +1223,39 @@
         : '';
       const imgUrl = item.image ? apiUrl('/images/' + item.image.split('/').map(encodeURIComponent).join('/')) : '';
       const imgEl = imgUrl
-        ? `<img src="${imgUrl}" onerror="this.style.display='none'" class="w-16 h-16 object-cover border border-line bg-white shrink-0" alt="" />`
-        : `<div class="w-16 h-16 border border-line bg-slate-100 shrink-0 flex items-center justify-center font-mono text-[10px] text-muted">TXT</div>`;
+        ? `<img src="${imgUrl}" onerror="this.style.display='none'" class="w-14 h-14 object-cover border border-line bg-white shrink-0" alt="" />`
+        : `<div class="w-14 h-14 border border-line bg-slate-100 shrink-0 flex items-center justify-center font-mono text-[10px] text-muted">TXT</div>`;
+      const safeId = escapeHtml(item.posting_id).replace(/'/g, '&#39;');
+      const fbBtns = isReview
+        ? `<div class="flex gap-2 mt-2.5">
+             <button type="button" onclick="sendFeedback('${safeId}', 'match', this)" class="px-2.5 py-1 bg-emerald-700 hover:bg-emerald-800 text-white text-[12px] font-medium transition-colors">Duyệt</button>
+             <button type="button" onclick="sendFeedback('${safeId}', 'reject', this)" class="px-2.5 py-1 border border-red-600 text-red-600 hover:bg-red-600 hover:text-white text-[12px] font-medium transition-colors">Từ chối</button>
+           </div>`
+        : '';
 
       return `
-        <article class="result-row py-5 px-2 flex gap-4 items-start">
+        <article class="result-row py-4 px-1 flex gap-3 items-start">
           ${imgEl}
           <div class="min-w-0 flex-1">
             <div class="flex flex-wrap items-center justify-between gap-2 mb-1">
-              <div class="flex flex-wrap items-center gap-2">
-                <span class="font-mono text-[12px] font-semibold ${isMatch ? 'text-emerald-700' : 'text-red-600'}">${escapeHtml(label)}</span>
+              <div class="flex flex-wrap items-center gap-1.5">
+                <span class="font-mono text-[11px] font-semibold ${toneText}">${escapeHtml(label)}</span>
                 ${srcTag}
               </div>
               ${grp}
             </div>
-            <p class="text-[15px] font-medium text-ink leading-snug mb-2.5">${escapeHtml(item.title)}</p>
-            <div class="w-full h-1 bg-slate-200 overflow-hidden mb-2.5">
-              <div class="prob-fill h-full ${isMatch ? 'bg-emerald-600' : 'bg-red-600'}" style="width:${pct.toFixed(1)}%"></div>
+            <p class="text-[14px] font-medium text-ink leading-snug mb-2">${escapeHtml(item.title)}</p>
+            <div class="w-full h-1 bg-slate-200 overflow-hidden mb-2">
+              <div class="prob-fill h-full ${toneBar}" style="width:${pct.toFixed(1)}%"></div>
             </div>
-            <div class="flex flex-wrap gap-x-4 gap-y-1 text-[12px] font-mono text-muted">
+            <div class="flex flex-wrap gap-x-3 gap-y-0.5 text-[11px] font-mono text-muted">
               <span>Img <strong class="text-ink">${item.s_img ?? '--'}</strong></span>
               <span>Txt <strong class="text-ink">${item.s_txt ?? '--'}</strong></span>
               <span>TF-IDF <strong class="text-ink">${item.s_tfidf ?? '--'}</strong></span>
               <span>Match <strong class="text-emerald-700">${item.num_match}</strong></span>
               <span>Conflict <strong class="${item.num_conflict > 0 ? 'text-red-600' : 'text-ink'}">${item.num_conflict}</strong></span>
             </div>
+            ${fbBtns}
           </div>
         </article>
       `;
@@ -1118,7 +1285,7 @@
       if (tau) fd.append('tau', tau);
 
       try {
-        const res = await fetch(apiUrl('/api/batch-predict'), { method: 'POST', headers: authHeaders(), body: fd });
+        const res = await apiFetch('/api/batch-predict', { method: 'POST', headers: authHeaders(), body: fd });
         if (!res.ok) {
           const err = await res.json().catch(() => ({}));
           throw new Error(err.detail || 'Xử lý hàng loạt thất bại.');

@@ -7,6 +7,85 @@ from sklearn.preprocessing import normalize
 from src.stage2_retrieval.query_expansion import _dense_top_k
 
 _BYTE_POPCOUNT = np.array([bin(i).count("1") for i in range(256)], dtype=np.uint8)
+_MIH_SHIFTS = (0, 16, 32, 48)
+
+
+class MultiIndexHash64:
+    """4x16-bit Multi-Index Hashing for exact 64-bit pHash lookup with Hamming <= 4.
+
+    By pigeonhole principle, any 64-bit code within Hamming distance <= 4 differs
+    by at most 1 bit in at least one 16-bit block (1 + 16 probes per block).
+    """
+
+    def __init__(self, values: np.ndarray, valid: np.ndarray | None = None):
+        self.values = np.asarray(values, dtype=np.uint64)
+        self.valid = np.ones(len(self.values), dtype=bool) if valid is None else np.asarray(valid, dtype=bool)
+        self.tables: list[dict[int, list[int]]] = [{}, {}, {}, {}]
+        for idx in np.flatnonzero(self.valid):
+            v = int(self.values[idx])
+            for bi, sh in enumerate(_MIH_SHIFTS):
+                key = (v >> sh) & 0xFFFF
+                self.tables[bi].setdefault(key, []).append(int(idx))
+
+    def query(self, q_val: int, max_hamming: int = 4) -> list[int]:
+        if not self.valid.any():
+            return []
+        if max_hamming <= 4:
+            cands: set[int] = set()
+            q = int(q_val)
+            for bi, sh in enumerate(_MIH_SHIFTS):
+                tbl = self.tables[bi]
+                chunk = (q >> sh) & 0xFFFF
+                if chunk in tbl:
+                    cands.update(tbl[chunk])
+                for bit in range(16):
+                    nb = chunk ^ (1 << bit)
+                    if nb in tbl:
+                        cands.update(tbl[nb])
+            if not cands:
+                return []
+            idx_arr = np.fromiter(cands, dtype=np.int64, count=len(cands))
+            xored = (self.values[idx_arr] ^ np.uint64(q)).view(np.uint8).reshape(len(idx_arr), 8)
+            return idx_arr[_BYTE_POPCOUNT[xored].sum(axis=1) <= max_hamming].tolist()
+        xored = (self.values ^ np.uint64(q_val)).view(np.uint8).reshape(len(self.values), 8)
+        return np.flatnonzero((_BYTE_POPCOUNT[xored].sum(axis=1) <= max_hamming) & self.valid).tolist()
+
+
+def build_faiss_index(
+    E: np.ndarray,
+    mode: str = "auto",
+    hnsw_threshold: int = 200_000,
+    hnsw_m: int = 32,
+    ef_search: int = 64,
+    nlist: int | None = None,
+    pq_m: int = 32,
+    nprobe: int = 16,
+):
+    """Build exact or ANN FAISS inner-product index based on gallery scale."""
+    import faiss
+
+    E = np.ascontiguousarray(E, dtype=np.float32)
+    n, dim = E.shape
+    resolved = ("hnsw" if n >= hnsw_threshold else "flat") if mode == "auto" else mode.lower()
+    if resolved == "flat":
+        idx = faiss.IndexFlatIP(dim)
+        idx.add(E)
+        return idx, "flat"
+    if resolved == "hnsw":
+        idx = faiss.IndexHNSWFlat(dim, hnsw_m, faiss.METRIC_INNER_PRODUCT)
+        idx.hnsw.efSearch = ef_search
+        idx.add(E)
+        return idx, "hnsw"
+    if resolved == "ivfpq":
+        nlist_eff = nlist or max(64, min(4096, int(np.sqrt(max(n, 1)) * 2)))
+        quantizer = faiss.IndexFlatIP(dim)
+        idx = faiss.IndexIVFPQ(quantizer, dim, nlist_eff, pq_m, 8, faiss.METRIC_INNER_PRODUCT)
+        train_n = min(n, max(nlist_eff * 32, 16384))
+        idx.train(E[:train_n])
+        idx.add(E)
+        idx.nprobe = nprobe
+        return idx, "ivfpq"
+    raise ValueError(f"Unsupported FAISS index mode: {mode}")
 
 
 def build_multimodal_embeddings(

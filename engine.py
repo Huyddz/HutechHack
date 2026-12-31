@@ -1,5 +1,6 @@
 import json
 import os
+import time
 import faiss
 import imagehash
 import joblib
@@ -22,6 +23,7 @@ from models_def import (
     parse_attributes_dict,
     query_token_stats,
 )
+from src.stage2_retrieval.candidate_gen import MultiIndexHash64
 
 
 _BYTE_POPCOUNT = np.array([bin(i).count("1") for i in range(256)], dtype=np.uint8)
@@ -109,6 +111,9 @@ class ProductMatchEngine:
                         self._phash_valid[idx] = True
                     except ValueError:
                         pass
+        self._phash_mih = MultiIndexHash64(self._phash_u64, self._phash_valid)
+        self.feedback_path = os.environ.get("PRODUCTMATCH_FEEDBACK_FILE", "data/processed/feedback.jsonl")
+        self.must_not_link = self._load_must_not_link()
 
         # Per-row modality flags so text-only (PriceRunner) and image-only (Ecommerce) rows score cleanly
         if "has_img" in self.gallery_df.columns:
@@ -282,18 +287,64 @@ class ProductMatchEngine:
         except Exception:
             return 64
 
+    def _load_must_not_link(self) -> set[tuple[str, str]]:
+        pairs: set[tuple[str, str]] = set()
+        if not self.feedback_path or not os.path.isfile(self.feedback_path):
+            return pairs
+        with open(self.feedback_path, "r", encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    rec = json.loads(line)
+                    pair = (str(rec["query_id"]), str(rec["candidate_id"]))
+                    if rec.get("decision") == "reject":
+                        pairs.add(pair)
+                    elif rec.get("decision") == "match":
+                        pairs.discard(pair)
+                except Exception:
+                    continue
+        return pairs
+
+    def record_feedback(self, query_id: str, candidate_id: str, decision: str, reason: str = "") -> dict:
+        if decision not in ("match", "reject"):
+            raise ValueError("decision must be 'match' or 'reject'")
+        qid, cid = str(query_id).strip(), str(candidate_id).strip()
+        if not qid or not cid:
+            raise ValueError("query_id and candidate_id are required")
+        os.makedirs(os.path.dirname(os.path.abspath(self.feedback_path)), exist_ok=True)
+        rec = {
+            "query_id": qid[:160],
+            "candidate_id": cid[:160],
+            "decision": decision,
+            "reason": str(reason or "").strip()[:300],
+            "ts": round(time.time(), 3),
+        }
+        with open(self.feedback_path, "a", encoding="utf-8") as f:
+            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+        pair = (rec["query_id"], rec["candidate_id"])
+        if decision == "reject":
+            self.must_not_link.add(pair)
+        else:
+            self.must_not_link.discard(pair)
+        return rec
+
     def _phash_neighbors(self, q_phash: str, max_hamming: int = 4) -> list[int]:
         try:
-            q_val = np.uint64(int(q_phash, 16))
+            q_val = int(q_phash, 16)
         except Exception:
             return []
-        if not self._phash_valid.any():
-            return []
-        xored = (self._phash_u64 ^ q_val).view(np.uint8).reshape(len(self._phash_u64), 8)
-        dists = _BYTE_POPCOUNT[xored].sum(axis=1)
-        return np.flatnonzero((dists <= max_hamming) & self._phash_valid).tolist()
+        return self._phash_mih.query(q_val, max_hamming=max_hamming)
 
-    def search(self, image: Image.Image | None = None, title: str = "", top_k: int | None = None, tau: float | None = None):
+    def search(
+        self,
+        image: Image.Image | None = None,
+        title: str = "",
+        top_k: int | None = None,
+        tau: float | None = None,
+        query_id: str = "",
+    ):
         if image is None and (not title or not title.strip()):
             raise ValueError("Phải cung cấp ít nhất hình ảnh hoặc tiêu đề sản phẩm.")
 
@@ -458,10 +509,14 @@ class ProductMatchEngine:
         if not rows:
             return {
                 "mode": mode,
+                "query_id": query_id,
                 "tau_used": round(float(tau), 3),
+                "tau_low": round(min(0.40, float(tau)), 3),
+                "tau_high": round(float(tau), 3),
                 "modalities": {"has_image": has_img, "has_text": has_txt},
                 "query_attributes": self._serialize_attrs(q_attrs),
                 "matches": [],
+                "needs_review": [],
                 "rejected_hard_negatives": [],
             }
 
@@ -499,13 +554,18 @@ class ProductMatchEngine:
                     probs[i_row] = 0.5 * probs[i_row] + 0.5 * float(cp)
 
         tau_map = self.cfg.get("tau_by_mode", {})
-        matches, rejected = [], []
+        qid_clean = str(query_id or "").strip() or (f"q:{norm_title.lower()[:100]}" if has_txt else f"img:{q_phash}")
+        tau_high_global = float(tau)
+        tau_low_global = min(0.40, tau_high_global)
+        matches, needs_review, rejected = [], [], []
         for prob, (idx, g_row, pair_mode, pair_img, pair_txt, s_img, s_txt, s_tfidf, n_match, n_conf, _, _) in zip(probs, meta_info):
             pair_tau = float(tau) if manual_tau else float(tau_map.get(pair_mode, self.cfg["best_tau"]))
+            pair_tau_low = min(0.40, pair_tau)
+            cand_id = str(g_row["posting_id"])
             raw_grp = g_row["label_group"] if "label_group" in g_row else None
             grp_val = None if (raw_grp is None or pd.isna(raw_grp)) else (int(raw_grp) if isinstance(raw_grp, (int, np.integer, float)) else str(raw_grp))
             item = {
-                "posting_id": str(g_row["posting_id"]),
+                "posting_id": cand_id,
                 "source": self._gallery_sources[idx],
                 "category": str(g_row["category"]) if ("category" in g_row and pd.notna(g_row["category"]) and str(g_row["category"])) else None,
                 "brand": str(g_row["brand"]) if ("brand" in g_row and pd.notna(g_row["brand"]) and str(g_row["brand"])) else None,
@@ -519,22 +579,33 @@ class ProductMatchEngine:
                 "num_match": int(n_match),
                 "num_conflict": int(n_conf),
             }
-            if prob >= pair_tau and n_conf == 0:
+            if (qid_clean, cand_id) in self.must_not_link:
+                item["decision"] = "REJECTED_FEEDBACK"
+                rejected.append(item)
+            elif prob >= pair_tau and n_conf == 0:
                 item["decision"] = "MATCH"
                 matches.append(item)
-            elif prob >= 0.35:
+            elif (pair_tau_low <= prob < pair_tau) or (prob >= pair_tau and n_conf >= 1):
+                item["decision"] = "NEEDS_REVIEW_CONFLICT" if n_conf >= 1 else "NEEDS_REVIEW"
+                needs_review.append(item)
+            elif prob >= 0.25 or n_conf >= 1:
                 item["decision"] = "REJECTED_CONFLICT" if n_conf > 0 else "REJECTED_LOW_SCORE"
                 rejected.append(item)
 
         matches.sort(key=lambda x: x["match_prob"], reverse=True)
+        needs_review.sort(key=lambda x: x["match_prob"], reverse=True)
         rejected.sort(key=lambda x: x["match_prob"], reverse=True)
 
         return {
             "mode": mode,
-            "tau_used": round(float(tau), 3),
+            "query_id": qid_clean,
+            "tau_used": round(tau_high_global, 3),
+            "tau_low": round(tau_low_global, 3),
+            "tau_high": round(tau_high_global, 3),
             "modalities": {"has_image": has_img, "has_text": has_txt},
             "query_attributes": self._serialize_attrs(q_attrs),
             "matches": matches[:20],
+            "needs_review": needs_review[:15],
             "rejected_hard_negatives": rejected[:10],
         }
 

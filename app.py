@@ -30,7 +30,7 @@ CORS_ORIGINS = [
     o.strip()
     for o in os.environ.get(
         "PRODUCTMATCH_CORS_ORIGINS",
-        "http://127.0.0.1:8000,http://localhost:8000,https://productmatch-hutech.netlify.app,https://main--productmatch-hutech.netlify.app,null",
+        "http://127.0.0.1:8000,http://localhost:8000,https://productmatch-hutech.pages.dev,https://huyddz.github.io,https://productmatch-hutech.netlify.app,https://main--productmatch-hutech.netlify.app,null",
     ).split(",")
     if o.strip()
 ]
@@ -284,6 +284,7 @@ def get_status():
         "feature_count": len(engine.opt_cfg.get("stage3_feature_cols", [])) if opt_active else len(engine.cfg.get("feature_cols", [])),
         "security_mode": "Protected" if API_KEY else "Public Demo",
         "auth_required": bool(API_KEY),
+        "must_not_link_count": len(getattr(engine, "must_not_link", ())),
         "architecture": {
             "image_backbone": img_label,
             "text_backbone": "Multilingual-E5-Base",
@@ -327,6 +328,22 @@ async def batch_predict(
     )
 
 
+@app.post("/api/feedback", dependencies=[Depends(require_api_key)])
+def submit_feedback(
+    request: Request,
+    query_id: str = Form(...),
+    candidate_id: str = Form(...),
+    decision: str = Form(...),
+    reason: str = Form(""),
+):
+    _check_rate_limit(request, "feedback", max_requests=120, window_sec=60.0)
+    try:
+        rec = engine.record_feedback(query_id, candidate_id, decision, reason)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    return {"ok": True, "record": rec, "must_not_link_count": len(engine.must_not_link)}
+
+
 @app.post("/api/search", dependencies=[Depends(require_api_key)])
 async def search_product(
     request: Request,
@@ -335,6 +352,7 @@ async def search_product(
     disable_image: bool = Form(False),
     disable_text: bool = Form(False),
     tau: Optional[float] = Form(None),
+    query_id: Optional[str] = Form(""),
     file: Optional[UploadFile] = File(None),
 ):
     _check_rate_limit(request, "search", max_requests=60, window_sec=60.0)
@@ -361,7 +379,7 @@ async def search_product(
     query_title = "" if disable_text else (title or "")
     t0 = time.perf_counter()
     try:
-        out = engine.search(image=img, title=query_title, tau=tau)
+        out = engine.search(image=img, title=query_title, tau=tau, query_id=query_id or "")
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     latency_ms = round((time.perf_counter() - t0) * 1000, 1)
