@@ -420,15 +420,6 @@
                 <p class="text-[14px] text-muted mt-0.5">Cung cấp ảnh, tiêu đề hoặc cả hai phương thức để bắt đầu.</p>
               </div>
               <div class="flex flex-wrap items-center gap-2">
-                <button type="button" onclick="loadPreset('abo')" class="px-3 py-1.5 border border-line hover:border-cobalt text-[12px] font-medium text-ink transition-colors">
-                  Ca chuẩn: Ảnh ABO
-                </button>
-                <button type="button" onclick="loadPreset('short')" class="px-3 py-1.5 border border-line hover:border-cobalt text-[12px] font-medium text-ink transition-colors">
-                  Ca khó: &ldquo;smart watch&rdquo;
-                </button>
-                <button type="button" onclick="loadPreset('gray')" class="px-3 py-1.5 border border-line hover:border-cobalt text-[12px] font-medium text-ink transition-colors">
-                  Ca khó: Vùng xám 64GB
-                </button>
                 <button type="button" onclick="loadRandomSample()" id="btnRandom" class="inline-flex items-center gap-1.5 px-3 py-1.5 border border-line hover:border-ink text-ink text-[12px] font-medium transition-colors active:scale-[0.98]">
                   <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
                     <polyline points="16 3 21 3 21 8"></polyline>
@@ -561,7 +552,7 @@
               <span id="matchCount" class="font-mono text-[14px] font-semibold text-emerald-700">0</span>
             </div>
             <div id="matchList" class="divide-y divide-line border-b border-line">
-              <p class="text-[14px] text-muted py-10">Chưa có kết quả. Hãy chạy đối sánh hoặc chọn preset demo phía trên.</p>
+              <p class="text-[14px] text-muted py-10">Chưa có kết quả. Hãy chạy đối sánh hoặc chọn mẫu ngẫu nhiên phía trên.</p>
             </div>
           </div>
 
@@ -1079,27 +1070,6 @@
       } catch (_) {
         return file;
       }
-    }
-
-    async function loadPreset(kind) {
-      resetQuery();
-      if (kind === 'abo') {
-        const imgName = 'abo/B07G2SKRG1.jpg';
-        document.getElementById('sampleImgName').value = imgName;
-        document.getElementById('chkNoTxt').checked = true;
-        const img = document.getElementById('previewImg');
-        img.src = apiUrl('/images/' + imgName.split('/').map(encodeURIComponent).join('/'));
-        img.classList.remove('hidden');
-        document.getElementById('dropHint').classList.add('hidden');
-        document.getElementById('btnClearImg').classList.remove('hidden');
-      } else if (kind === 'short') {
-        document.getElementById('titleInput').value = 'smart watch';
-        document.getElementById('chkNoImg').checked = true;
-      } else if (kind === 'gray') {
-        document.getElementById('titleInput').value = 'apple iphone 8 64gb';
-        document.getElementById('chkNoImg').checked = true;
-      }
-      await runSearch();
     }
 
     async function sendFeedback(candidateId, decision, btnEl) {
