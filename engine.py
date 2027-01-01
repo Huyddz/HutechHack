@@ -1,3 +1,4 @@
+import base64
 import json
 import os
 import time
@@ -13,12 +14,16 @@ from scipy.sparse import hstack, load_npz
 from transformers import AutoTokenizer
 
 from models_def import (
+    PARSER_SCHEMA_VERSION,
     ShopeeImageNet,
     ShopeeTextNet,
+    build_unit_query_variants,
     compare_num_sets,
     compare_product_type,
+    evaluate_pair_decision,
     extract_product_type,
     get_img_transform,
+    is_identity_sufficient,
     normalize_search_text,
     parse_attributes_dict,
     query_token_stats,
@@ -56,8 +61,8 @@ class ProductMatchEngine:
 
         has_set_cols = all(
             c in self.gallery_df.columns
-            for c in ("storage_all", "weight_all", "volume_all", "pack_all", "tiers", "model_codes")
-        )
+            for c in ("storage_all", "weight_all", "volume_all", "pack_all", "tiers", "model_codes", "attr_schema_version")
+        ) and (self.gallery_df["attr_schema_version"] == PARSER_SCHEMA_VERSION).all()
         if has_set_cols:
             def _to_floats(v):
                 if isinstance(v, str) and v:
@@ -75,25 +80,40 @@ class ProductMatchEngine:
 
             self.gallery_attrs = [
                 {
-                    "storage": r.storage if hasattr(r, "storage") else None,
-                    "weight": r.weight if hasattr(r, "weight") else None,
-                    "volume": r.volume if hasattr(r, "volume") else None,
-                    "pack": r.pack if hasattr(r, "pack") else None,
+                    "storage": getattr(r, "storage", None),
+                    "ram": getattr(r, "ram", None),
+                    "weight": getattr(r, "weight", None),
+                    "volume": getattr(r, "volume", None),
+                    "pack": getattr(r, "pack", None),
+                    "battery_mah": getattr(r, "battery_mah", None),
+                    "units_per_pack": getattr(r, "units_per_pack", None),
+                    "pack_count": getattr(r, "pack_count", None),
+                    "unit_weight_g": getattr(r, "unit_weight_g", None),
+                    "unit_volume_ml": getattr(r, "unit_volume_ml", None),
                     "storage_all": _to_floats(r.storage_all),
+                    "ram_all": _to_floats(getattr(r, "ram_all", "")),
                     "weight_all": _to_floats(r.weight_all),
                     "volume_all": _to_floats(r.volume_all),
                     "pack_all": _to_floats(r.pack_all),
+                    "battery_mah_all": _to_floats(getattr(r, "battery_mah_all", "")),
+                    "units_per_pack_all": [int(x) for x in _to_floats(getattr(r, "units_per_pack_all", ""))],
+                    "pack_count_all": [int(x) for x in _to_floats(getattr(r, "pack_count_all", ""))],
+                    "unit_weight_g_all": _to_floats(getattr(r, "unit_weight_g_all", "")),
+                    "unit_volume_ml_all": _to_floats(getattr(r, "unit_volume_ml_all", "")),
+                    "variant_tiers": _to_strs(getattr(r, "variant_tiers", "")),
+                    "network_tiers": _to_strs(getattr(r, "network_tiers", "")),
                     "tiers": _to_strs(r.tiers),
                     "model_codes": _to_strs(r.model_codes),
+                    "brands": _to_strs(getattr(r, "brands", "")),
                     "product_type": (str(r.product_type) if hasattr(r, "product_type") and pd.notna(r.product_type) and str(r.product_type) else None),
                 }
                 for r in self.gallery_df.itertuples()
             ]
         else:
-            # Parse full multi-value numeric sets from titles for v1/v2 backward compatibility
+            brands_col = self.gallery_df["brand"].tolist() if "brand" in self.gallery_df.columns else [None] * len(self.gallery_df)
             self.gallery_attrs = [
-                parse_attributes_dict(t)
-                for t in self.gallery_df["title"].fillna("").astype(str).tolist()
+                parse_attributes_dict(t, explicit_brand=eb if pd.notna(eb) else None)
+                for t, eb in zip(self.gallery_df["title"].fillna("").astype(str).tolist(), brands_col)
             ]
         self._gallery_norm_titles = (
             self.gallery_df["title_normalized"].fillna("").astype(str).tolist()
@@ -114,6 +134,11 @@ class ProductMatchEngine:
         self._phash_mih = MultiIndexHash64(self._phash_u64, self._phash_valid)
         self.feedback_path = os.environ.get("PRODUCTMATCH_FEEDBACK_FILE", "data/processed/feedback.jsonl")
         self.must_not_link = self._load_must_not_link()
+        self.shadow_path = os.environ.get("PRODUCTMATCH_SHADOW_FILE", "data/processed/shadow_index.jsonl")
+        self.shadow_ttl_sec = 86400.0
+        self.shadow_max_items = 500
+        self._shadow_items: list[dict] = self._load_shadow()
+        self.tau_low_by_mode = {"clean": 0.40, "no_img": 0.45, "no_txt": 0.40}
 
         # Per-row modality flags so text-only (PriceRunner) and image-only (Ecommerce) rows score cleanly
         if "has_img" in self.gallery_df.columns:
@@ -167,33 +192,44 @@ class ProductMatchEngine:
             except Exception as e:
                 print(f"[CrossEncoder] Disabled ({ce_name}): {e}")
 
-        # Optional Stage 3 optimized ensemble (81-feat LGBM+CatBoost trained on same SigLIP2+E5 backbone)
+        # Optional Stage 3 optimized ensembles (same SigLIP2+E5 backbone):
+        # v3_opt (81-feat, clean F1=0.9240) + v6 (96-feat, no_img F1=0.8667, ABO 0% FP, ProMaPen AP=0.9432)
         self.opt_models: list = []
         self.opt_cfg: dict | None = None
         self.opt_tfidf = None
         opt_dir = os.environ.get("PRODUCTMATCH_OPT_DIR", "models/productmatch_optimized_v3").strip()
+        self.opt_models, self.opt_cfg, self.opt_tfidf = self._load_opt_bundle(opt_dir)
+        v6_dir = os.environ.get("PRODUCTMATCH_V6_DIR", "models/productmatch_v6_identity_84k").strip()
+        self.v6_models, self.v6_cfg, self.v6_tfidf = (
+            self._load_opt_bundle(v6_dir) if (v6_dir and v6_dir != opt_dir) else ([], None, None)
+        )
+
+    def _load_opt_bundle(self, opt_dir: str) -> tuple[list, dict | None, object | None]:
         opt_cfg_path = os.path.join(opt_dir, "system_config.json")
-        if opt_dir and os.path.isfile(opt_cfg_path):
-            try:
-                with open(opt_cfg_path, "r", encoding="utf-8") as f:
-                    opt_cfg = json.load(f)
-                if opt_cfg.get("img_model_name") == self.cfg.get("img_model_name") and opt_cfg.get("txt_model_name") == self.cfg.get("txt_model_name"):
-                    loaded = []
-                    for entry in opt_cfg.get("stage3_models", []):
-                        if "lgb" in entry and os.path.isfile(os.path.join(opt_dir, entry["lgb"])):
-                            loaded.append(("lgb", lgb.Booster(model_file=os.path.join(opt_dir, entry["lgb"]))))
-                        if "cat" in entry and os.path.isfile(os.path.join(opt_dir, entry["cat"])):
-                            from catboost import CatBoostClassifier
-                            cb_m = CatBoostClassifier()
-                            cb_m.load_model(os.path.join(opt_dir, entry["cat"]))
-                            loaded.append(("cat", cb_m))
-                    if loaded:
-                        self.opt_models = loaded
-                        self.opt_cfg = opt_cfg
-                        tf_p = os.path.join(opt_dir, "tfidf_vectorizers.joblib")
-                        self.opt_tfidf = joblib.load(tf_p) if os.path.isfile(tf_p) else self.tfidf_vecs
-            except Exception as e:
-                print(f"[OptimizedV3] Disabled ({opt_dir}): {e}")
+        if not (opt_dir and os.path.isfile(opt_cfg_path)):
+            return [], None, None
+        try:
+            with open(opt_cfg_path, "r", encoding="utf-8") as f:
+                opt_cfg = json.load(f)
+            if opt_cfg.get("img_model_name") != self.cfg.get("img_model_name") or opt_cfg.get("txt_model_name") != self.cfg.get("txt_model_name"):
+                return [], None, None
+            loaded = []
+            for entry in opt_cfg.get("stage3_models", []):
+                if "lgb" in entry and os.path.isfile(os.path.join(opt_dir, entry["lgb"])):
+                    loaded.append(("lgb", lgb.Booster(model_file=os.path.join(opt_dir, entry["lgb"]))))
+                if "cat" in entry and os.path.isfile(os.path.join(opt_dir, entry["cat"])):
+                    from catboost import CatBoostClassifier
+                    cb_m = CatBoostClassifier()
+                    cb_m.load_model(os.path.join(opt_dir, entry["cat"]))
+                    loaded.append(("cat", cb_m))
+            if not loaded:
+                return [], None, None
+            tf_p = os.path.join(opt_dir, "tfidf_vectorizers.joblib")
+            tf = joblib.load(tf_p) if os.path.isfile(tf_p) else self.tfidf_vecs
+            return loaded, opt_cfg, tf
+        except Exception as e:
+            print(f"[OptBundle] Disabled ({opt_dir}): {e}")
+            return [], None, None
 
     def _score_optimized(
         self,
@@ -204,8 +240,12 @@ class ProductMatchEngine:
         norm_title: str,
         has_img: bool,
         has_txt: bool,
+        use_v6: bool = False,
     ) -> np.ndarray | None:
-        if not self.opt_models or not self.opt_cfg or not cand_list:
+        models = self.v6_models if (use_v6 and self.v6_models) else self.opt_models
+        cfg = self.v6_cfg if (use_v6 and self.v6_cfg) else self.opt_cfg
+        tfidf = self.v6_tfidf if (use_v6 and self.v6_tfidf) else self.opt_tfidf
+        if not models or not cfg or not cand_list:
             return None
         from scipy.sparse import hstack as sp_hstack
         from sklearn.preprocessing import normalize as sk_norm
@@ -237,11 +277,11 @@ class ProductMatchEngine:
         attrs_sub = extract_attributes_df(df_sub).to_dict(orient="records")
 
         texts_low = [t.lower().strip() for t in titles_sub]
-        x_w = sk_norm(self.opt_tfidf["word"].transform(texts_low), norm="l2", axis=1).astype("float32")
-        x_c = sk_norm(self.opt_tfidf["char"].transform(texts_low), norm="l2", axis=1).astype("float32")
+        x_w = sk_norm(tfidf["word"].transform(texts_low), norm="l2", axis=1).astype("float32")
+        x_c = sk_norm(tfidf["char"].transform(texts_low), norm="l2", axis=1).astype("float32")
         x_all = sk_norm(sp_hstack([x_w, x_c], format="csr"), norm="l2", axis=1).astype("float32")
 
-        s2 = self.opt_cfg.get("stage2", {})
+        s2 = cfg.get("stage2", {})
         E_img_qe = alpha_query_expansion(E_img_raw, k=min(s2.get("qe_k", 3), n_sub - 1), alpha=s2.get("qe_alpha", 3.0), tau_qe=s2.get("qe_tau", 0.75))
         E_txt_qe = alpha_query_expansion(E_txt_raw, k=min(s2.get("qe_k", 3), n_sub - 1), alpha=s2.get("qe_alpha", 3.0), tau_qe=s2.get("qe_tau", 0.75))
         E_mm_raw = build_multimodal_embeddings(E_img_raw, E_txt_raw)
@@ -260,7 +300,7 @@ class ProductMatchEngine:
             E_img_raw=E_img_raw, E_txt_raw=E_txt_raw, E_mm=E_mm_qe,
             X_word=x_w, X_char=x_c, retrieval_ctx=ctx,
         )
-        fcols = self.opt_cfg.get("stage3_feature_cols", FEAT_COLS)
+        fcols = cfg.get("stage3_feature_cols", FEAT_COLS)
         X = feats[fcols].copy()
         img_cols, txt_cols = get_modality_cols(fcols)
         miss_img = np.array([not (has_img and bool(self._gallery_has_img[i])) for i in cand_list], dtype=bool)
@@ -274,11 +314,11 @@ class ProductMatchEngine:
 
         X_arr = X.to_numpy(dtype=np.float32)
         logits = np.zeros(len(X_arr), dtype=np.float64)
-        for kind, m in self.opt_models:
+        for kind, m in models:
             p = np.asarray(m.predict(X_arr) if kind == "lgb" else m.predict_proba(X_arr)[:, 1], dtype=np.float64)
             p = np.clip(p, 1e-6, 1.0 - 1e-6)
             logits += np.log(p / (1.0 - p))
-        logits /= len(self.opt_models)
+        logits /= len(models)
         return 1.0 / (1.0 + np.exp(-logits))
 
     def _hamming_hex(self, h1: str, h2: str) -> int:
@@ -319,6 +359,7 @@ class ProductMatchEngine:
             "candidate_id": cid[:160],
             "decision": decision,
             "reason": str(reason or "").strip()[:300],
+            "verified": True,
             "ts": round(time.time(), 3),
         }
         with open(self.feedback_path, "a", encoding="utf-8") as f:
@@ -329,6 +370,180 @@ class ProductMatchEngine:
         else:
             self.must_not_link.discard(pair)
         return rec
+
+    _SHADOW_SET_KEYS = ("tiers", "variant_tiers", "network_tiers", "model_codes", "brands")
+
+    def _load_shadow(self) -> list[dict]:
+        if not self.shadow_path or not os.path.isfile(self.shadow_path):
+            return []
+        cutoff = time.time() - self.shadow_ttl_sec
+        items: list[dict] = []
+        with open(self.shadow_path, "r", encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    rec = json.loads(line)
+                    if float(rec.get("ts", 0)) < cutoff:
+                        continue
+                    attrs = rec.get("attrs") or {}
+                    for k in self._SHADOW_SET_KEYS:
+                        attrs[k] = set(attrs.get(k) or ())
+                    img_b64 = rec.get("img_emb_b64")
+                    txt_b64 = rec.get("txt_emb_b64")
+                    items.append({
+                        "posting_id": str(rec["posting_id"]),
+                        "source": "shadow",
+                        "title": str(rec.get("title", "")),
+                        "title_normalized": str(rec.get("title_normalized", "")),
+                        "brand": rec.get("brand"),
+                        "attrs": attrs,
+                        "img_emb": np.frombuffer(base64.b64decode(img_b64), dtype=np.float32).copy() if img_b64 else None,
+                        "txt_emb": np.frombuffer(base64.b64decode(txt_b64), dtype=np.float32).copy() if txt_b64 else None,
+                        "phash": str(rec.get("phash", "")),
+                        "has_img": bool(rec.get("has_img", False)) and bool(img_b64),
+                        "has_txt": bool(rec.get("has_txt", False)) and bool(txt_b64),
+                        "ts": float(rec["ts"]),
+                    })
+                except Exception:
+                    continue
+        return items[-self.shadow_max_items :]
+
+    def _save_shadow(self):
+        if not self.shadow_path:
+            return
+        os.makedirs(os.path.dirname(os.path.abspath(self.shadow_path)), exist_ok=True)
+        tmp_path = f"{self.shadow_path}.tmp"
+        with open(tmp_path, "w", encoding="utf-8") as f:
+            for s in self._shadow_items:
+                attrs = {k: (sorted(v) if isinstance(v, set) else v) for k, v in (s.get("attrs") or {}).items()}
+                rec = {
+                    "posting_id": s["posting_id"],
+                    "source": "shadow",
+                    "title": s["title"],
+                    "title_normalized": s["title_normalized"],
+                    "brand": s["brand"],
+                    "attrs": attrs,
+                    "img_emb_b64": base64.b64encode(np.asarray(s["img_emb"], dtype=np.float32).tobytes()).decode("ascii") if s.get("img_emb") is not None else None,
+                    "txt_emb_b64": base64.b64encode(np.asarray(s["txt_emb"], dtype=np.float32).tobytes()).decode("ascii") if s.get("txt_emb") is not None else None,
+                    "phash": s["phash"],
+                    "has_img": s["has_img"],
+                    "has_txt": s["has_txt"],
+                    "ts": s["ts"],
+                }
+                f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+        os.replace(tmp_path, self.shadow_path)
+
+    def _prune_shadow(self) -> bool:
+        if not self._shadow_items:
+            return False
+        before = len(self._shadow_items)
+        cutoff = time.time() - self.shadow_ttl_sec
+        self._shadow_items = [s for s in self._shadow_items if s["ts"] >= cutoff][-self.shadow_max_items :]
+        return len(self._shadow_items) != before
+
+    def ingest_item(self, image: Image.Image | None = None, title: str = "", posting_id: str = "", brand: str = "") -> dict:
+        """Session Hot Tier / Shadow Index: ingest a new SKU on the fly without rebuilding FAISS or retraining."""
+        if image is None and (not title or not title.strip()):
+            raise ValueError("Phải cung cấp ít nhất hình ảnh hoặc tiêu đề để nạp SKU mới.")
+        self._prune_shadow()
+        has_img = image is not None
+        has_txt = bool(title and title.strip())
+        norm_title = normalize_search_text(title) if has_txt else ""
+        q_img_emb, q_phash = None, ""
+        if has_img:
+            rgb = image.convert("RGB")
+            q_phash = str(imagehash.phash(rgb))
+            t_img = self.img_tfms(rgb).unsqueeze(0).to(self.device)
+            q_img_emb = self.img_model.extract(t_img).cpu().numpy()[0].astype(np.float32)
+        q_txt_emb = None
+        if has_txt:
+            enc = self.tokenizer("query: " + norm_title, truncation=True, max_length=64, return_tensors="pt").to(self.device)
+            q_txt_emb = self.txt_model.extract(enc["input_ids"], enc["attention_mask"]).cpu().numpy()[0].astype(np.float32)
+        pid = str(posting_id or "").strip()[:120] or f"shadow_{int(time.time() * 1000)}"
+        attrs = parse_attributes_dict(norm_title, explicit_brand=brand or None)
+        entry = {
+            "posting_id": pid,
+            "source": "shadow",
+            "title": str(title).strip() if has_txt else f"[Image-only SKU {pid}]",
+            "title_normalized": norm_title,
+            "brand": brand.strip() or (", ".join(sorted(attrs.get("brands") or ())) or None),
+            "attrs": attrs,
+            "img_emb": q_img_emb,
+            "txt_emb": q_txt_emb,
+            "phash": q_phash,
+            "has_img": has_img,
+            "has_txt": has_txt,
+            "ts": time.time(),
+        }
+        self._shadow_items = [s for s in self._shadow_items if s["posting_id"] != pid]
+        self._shadow_items.append(entry)
+        self._prune_shadow()
+        self._save_shadow()
+        return {
+            "posting_id": pid,
+            "source": "shadow",
+            "title": entry["title"],
+            "has_img": has_img,
+            "has_txt": has_txt,
+            "attributes": self._serialize_attrs(attrs),
+            "shadow_count": len(self._shadow_items),
+        }
+
+    def _search_shadow(
+        self,
+        q_img_emb: np.ndarray | None,
+        q_txt_emb: np.ndarray | None,
+        q_phash: str | None,
+        q_attrs: dict,
+        qid_clean: str,
+        tau_high: float,
+        tau_low: float,
+        ident_ok: bool,
+    ) -> list[dict]:
+        self._prune_shadow()
+        hits = []
+        for s in self._shadow_items:
+            pair_img = (q_img_emb is not None) and s["has_img"]
+            pair_txt = (q_txt_emb is not None) and s["has_txt"]
+            if not pair_img and not pair_txt:
+                continue
+            s_img = float(np.dot(q_img_emb[0], s["img_emb"])) if pair_img else None
+            s_txt = float(np.dot(q_txt_emb[0], s["txt_emb"])) if pair_txt else None
+            if pair_img and pair_txt:
+                prob = max(0.0, min(1.0, 0.5 * s_img + 0.5 * s_txt))
+            else:
+                prob = max(0.0, min(1.0, s_img if pair_img else s_txt))
+            # Exact pHash match boosts image-only shadow lookup cleanly
+            if pair_img and q_phash and s["phash"] and self._hamming_hex(q_phash, s["phash"]) <= 2:
+                prob = max(prob, 0.96)
+            guard = evaluate_pair_decision(
+                q_attrs, s["attrs"], float(prob),
+                tau_high=tau_high, tau_low=tau_low,
+                must_not_link=(qid_clean, s["posting_id"]) in self.must_not_link,
+                identity_ok=True if pair_img else ident_ok,
+            )
+            hits.append({
+                "posting_id": s["posting_id"],
+                "source": "shadow",
+                "is_shadow": True,
+                "category": None,
+                "brand": s["brand"],
+                "title": s["title"],
+                "image": "",
+                "label_group": None,
+                "match_prob": round(float(prob), 4),
+                "s_img": round(s_img, 4) if pair_img else None,
+                "s_txt": round(s_txt, 4) if pair_txt else None,
+                "s_tfidf": None,
+                "num_match": int(guard["num_match"]),
+                "num_conflict": int(guard["decision_conflicts"]),
+                "decision": guard["decision"],
+                "reason_codes": guard["reason_codes"],
+                "attr_status": guard["attr_status"],
+            })
+        return hits
 
     def _phash_neighbors(self, q_phash: str, max_hamming: int = 4) -> list[int]:
         try:
@@ -344,6 +559,7 @@ class ProductMatchEngine:
         top_k: int | None = None,
         tau: float | None = None,
         query_id: str = "",
+        debug: bool = False,
     ):
         if image is None and (not title or not title.strip()):
             raise ValueError("Phải cung cấp ít nhất hình ảnh hoặc tiêu đề sản phẩm.")
@@ -388,20 +604,41 @@ class ProductMatchEngine:
                 "rejected_hard_negatives": [],
             }
 
+        t_ret0 = time.perf_counter()
         k_eff = min(top_k, len(self.gallery_df))
         cand_indices: set[int] = set()
         img_stats = {"max": np.nan, "mean": np.nan, "std": 1.0}
         txt_stats = {"max": np.nan, "mean": np.nan, "std": 1.0}
+        trace = {
+            "img_cands": 0,
+            "phash_cands": 0,
+            "txt_cands": 0,
+            "tfidf_cands": 0,
+            "variant_cands": 0,
+            "union_cands": 0,
+            "dropped_missing_modality": 0,
+            "scored_cands": 0,
+            "unit_variants": [],
+            "retrieval_ms": 0.0,
+            "rerank_ms": 0.0,
+            "opt_ms": 0.0,
+        }
 
         if has_img:
             sims_i, idxs_i = self.idx_img.search(q_img_emb, k_eff)
-            cand_indices.update(i for i in idxs_i[0].tolist() if i >= 0)
-            cand_indices.update(self._phash_neighbors(q_phash, max_hamming=4))
+            i_hits = [i for i in idxs_i[0].tolist() if i >= 0]
+            ph_hits = self._phash_neighbors(q_phash, max_hamming=4)
+            trace["img_cands"] = len(i_hits)
+            trace["phash_cands"] = len(ph_hits)
+            cand_indices.update(i_hits)
+            cand_indices.update(ph_hits)
             img_stats = {"max": float(sims_i[0, 0]), "mean": float(sims_i[0].mean()), "std": float(sims_i[0].std())}
 
         if has_txt:
             sims_t, idxs_t = self.idx_txt.search(q_txt_emb, k_eff)
-            cand_indices.update(i for i in idxs_t[0].tolist() if i >= 0)
+            t_hits = [i for i in idxs_t[0].tolist() if i >= 0]
+            trace["txt_cands"] = len(t_hits)
+            cand_indices.update(t_hits)
             txt_stats = {"max": float(sims_t[0, 0]), "mean": float(sims_t[0].mean()), "std": float(sims_t[0].std())}
 
             if self.has_separate_tfidf:
@@ -412,11 +649,47 @@ class ProductMatchEngine:
             else:
                 tfidf_scores = (q_tfidf @ self.gallery_tfidf.T).toarray()[0]
             top_tfidf = np.argpartition(-tfidf_scores, min(k_eff, len(tfidf_scores) - 1))[:k_eff]
+            trace["tfidf_cands"] = len(top_tfidf)
             cand_indices.update(top_tfidf.tolist())
 
+            # Supplemental unit-equivalence retrieval (e.g. 0.5kg <-> 500g) without altering rerank inputs
+            u_variants = build_unit_query_variants(norm_title)
+            trace["unit_variants"] = u_variants
+            var_hits: set[int] = set()
+            for uv in u_variants:
+                enc_v = self.tokenizer("query: " + uv, truncation=True, max_length=64, return_tensors="pt").to(self.device)
+                qv_emb = self.txt_model.extract(enc_v["input_ids"], enc_v["attention_mask"]).cpu().numpy().astype(np.float32)
+                _, idxs_tv = self.idx_txt.search(qv_emb, min(k_eff, 40))
+                var_hits.update(i for i in idxs_tv[0].tolist() if i >= 0)
+                if self.has_separate_tfidf:
+                    v_scores = (
+                        0.5 * (self.tfidf_vecs["word"].transform([uv]) @ self.gallery_tfidf_word.T).toarray()[0]
+                        + 0.5 * (self.tfidf_vecs["char"].transform([uv]) @ self.gallery_tfidf_char.T).toarray()[0]
+                    )
+                else:
+                    qv_tf = hstack([self.tfidf_vecs["word"].transform([uv]), self.tfidf_vecs["char"].transform([uv])]).tocsr()
+                    v_scores = (qv_tf @ self.gallery_tfidf.T).toarray()[0]
+                top_v = np.argpartition(-v_scores, min(40, len(v_scores) - 1))[: min(40, len(v_scores))]
+                var_hits.update(top_v.tolist())
+            trace["variant_cands"] = len(var_hits)
+            cand_indices.update(var_hits)
+
+        trace["union_cands"] = len(cand_indices)
+        trace["retrieval_ms"] = round((time.perf_counter() - t_ret0) * 1000.0, 1)
+        t_rerank0 = time.perf_counter()
         cand_list = sorted(cand_indices)
         if not cand_list:
-            return {"query_attributes": self._serialize_attrs(q_attrs), "matches": [], "rejected_hard_negatives": []}
+            return {
+                "mode": mode,
+                "tau_used": round(float(tau), 3),
+                "tau_mode": "manual" if manual_tau else "auto",
+                "query_attributes": self._serialize_attrs(q_attrs),
+                "matches": [],
+                "needs_review": [],
+                "rejected_hard_negatives": [],
+                "counts": {"total_matches": 0, "total_needs_review": 0, "total_rejected": 0},
+                "trace": trace,
+            }
 
         q_len_global = len(norm_title.split()) if has_txt else 0
         is_short_query = has_txt and (1 <= q_len_global <= 3)
@@ -428,6 +701,7 @@ class ProductMatchEngine:
             pair_img = has_img and bool(self._gallery_has_img[idx])
             pair_txt = has_txt and bool(self._gallery_has_txt[idx])
             if not pair_img and not pair_txt:
+                trace["dropped_missing_modality"] += 1
                 continue
 
             g_row = self.gallery_df.iloc[idx]
@@ -528,12 +802,17 @@ class ProductMatchEngine:
             p_cb = self.cb_reranker.predict_proba(feat_df)[:, 1]
             probs = w_vec * probs + (1.0 - w_vec) * p_cb
 
-        # Blend Stage 3 optimized 81-feat ensemble (SigLIP2+E5) when available
-        if self.opt_models:
+        # Blend Stage 3 optimized ensemble: route no_img (text-only) to v6 (0.8667), clean to v3_opt (0.9240)
+        if self.opt_models or self.v6_models:
+            t_opt0 = time.perf_counter()
             opt_cands = [m[0] for m in meta_info]
-            p_opt = self._score_optimized(opt_cands, q_img_emb, q_txt_emb, q_phash, norm_title, has_img, has_txt)
+            use_v6_now = (mode == "no_img") and bool(self.v6_models)
+            p_opt = self._score_optimized(opt_cands, q_img_emb, q_txt_emb, q_phash, norm_title, has_img, has_txt, use_v6=use_v6_now)
+            trace["opt_ms"] = round((time.perf_counter() - t_opt0) * 1000.0, 1)
+            trace["reranker_used"] = "v6" if use_v6_now else "v3_opt"
             if p_opt is not None:
-                probs = p_opt if mode == "clean" else (0.5 * probs + 0.5 * p_opt)
+                probs = p_opt if (mode == "clean" or use_v6_now) else (0.5 * probs + 0.5 * p_opt)
+        trace["rerank_ms"] = round((time.perf_counter() - t_rerank0) * 1000.0, 1)
 
         # Dedicated short-query calibration (<= 3 tokens) without altering >= 4 token Fold-4 scores
         if is_short_query and not use_type_in_model:
@@ -554,21 +833,39 @@ class ProductMatchEngine:
                     probs[i_row] = 0.5 * probs[i_row] + 0.5 * float(cp)
 
         tau_map = self.cfg.get("tau_by_mode", {})
+        tl_map = getattr(self, "tau_low_by_mode", {"clean": 0.40, "no_img": 0.45, "no_txt": 0.40})
         qid_clean = str(query_id or "").strip() or (f"q:{norm_title.lower()[:100]}" if has_txt else f"img:{q_phash}")
         tau_high_global = float(tau)
-        tau_low_global = min(0.40, tau_high_global)
-        matches, needs_review, rejected = [], [], []
-        for prob, (idx, g_row, pair_mode, pair_img, pair_txt, s_img, s_txt, s_tfidf, n_match, n_conf, _, _) in zip(probs, meta_info):
+        tau_low_global = min(float(tl_map.get(mode, 0.40)), tau_high_global)
+        trace["scored_cands"] = len(meta_info)
+        ident_global_ok = is_identity_sufficient(q_attrs, has_img=has_img, has_txt=has_txt)
+        matches, needs_review, rejected, all_scored = [], [], [], []
+        for prob, (idx, g_row, pair_mode, pair_img, pair_txt, s_img, s_txt, s_tfidf, n_match, _, _, _) in zip(probs, meta_info):
             pair_tau = float(tau) if manual_tau else float(tau_map.get(pair_mode, self.cfg["best_tau"]))
-            pair_tau_low = min(0.40, pair_tau)
+            pair_tau_low = min(float(tl_map.get(pair_mode, 0.40)), pair_tau)
             cand_id = str(g_row["posting_id"])
+            g_attr = self.gallery_attrs[idx]
+            pair_ident_ok = True if pair_img else ident_global_ok
+            guard = evaluate_pair_decision(
+                q_attrs,
+                g_attr,
+                float(prob),
+                tau_high=pair_tau,
+                tau_low=pair_tau_low,
+                must_not_link=(qid_clean, cand_id) in self.must_not_link,
+                identity_ok=pair_ident_ok,
+            )
             raw_grp = g_row["label_group"] if "label_group" in g_row else None
             grp_val = None if (raw_grp is None or pd.isna(raw_grp)) else (int(raw_grp) if isinstance(raw_grp, (int, np.integer, float)) else str(raw_grp))
+            brand_disp = (
+                str(g_row["brand"]) if ("brand" in g_row and pd.notna(g_row["brand"]) and str(g_row["brand"]))
+                else (", ".join(sorted(g_attr.get("brands") or ())) or None)
+            )
             item = {
                 "posting_id": cand_id,
                 "source": self._gallery_sources[idx],
                 "category": str(g_row["category"]) if ("category" in g_row and pd.notna(g_row["category"]) and str(g_row["category"])) else None,
-                "brand": str(g_row["brand"]) if ("brand" in g_row and pd.notna(g_row["brand"]) and str(g_row["brand"])) else None,
+                "brand": brand_disp,
                 "title": str(g_row["title"]) if pd.notna(g_row["title"]) else "",
                 "image": str(g_row["image"]) if ("image" in g_row and pd.notna(g_row["image"])) else "",
                 "label_group": grp_val,
@@ -576,45 +873,104 @@ class ProductMatchEngine:
                 "s_img": round(s_img, 4) if pair_img else None,
                 "s_txt": round(s_txt, 4) if pair_txt else None,
                 "s_tfidf": round(s_tfidf, 4) if pair_txt else None,
-                "num_match": int(n_match),
-                "num_conflict": int(n_conf),
+                "num_match": int(max(n_match, guard["num_match"])),
+                "num_conflict": int(guard["decision_conflicts"]),
+                "decision": guard["decision"],
+                "reason_codes": guard["reason_codes"],
+                "attr_status": guard["attr_status"],
             }
-            if (qid_clean, cand_id) in self.must_not_link:
-                item["decision"] = "REJECTED_FEEDBACK"
-                rejected.append(item)
-            elif prob >= pair_tau and n_conf == 0:
-                item["decision"] = "MATCH"
+            if guard["decision"] == "MATCH":
                 matches.append(item)
-            elif (pair_tau_low <= prob < pair_tau) or (prob >= pair_tau and n_conf >= 1):
-                item["decision"] = "NEEDS_REVIEW_CONFLICT" if n_conf >= 1 else "NEEDS_REVIEW"
+            elif guard["decision"] in ("NEEDS_REVIEW", "NEEDS_REVIEW_CONFLICT"):
                 needs_review.append(item)
-            elif prob >= 0.25 or n_conf >= 1:
-                item["decision"] = "REJECTED_CONFLICT" if n_conf > 0 else "REJECTED_LOW_SCORE"
+            elif guard["decision"] in ("REJECTED_FEEDBACK", "REJECTED_CONFLICT") or prob >= 0.25:
                 rejected.append(item)
+            all_scored.append(item)
+
+        # Merge Session Hot Tier / Shadow Index hits (new SKUs ingested without rebuilding FAISS)
+        if getattr(self, "_shadow_items", None):
+            shadow_hits = self._search_shadow(q_img_emb, q_txt_emb, q_phash, q_attrs, qid_clean, tau_high_global, tau_low_global, ident_global_ok)
+            trace["shadow_cands"] = len(shadow_hits)
+            for item in shadow_hits:
+                all_scored.append(item)
+                if item["decision"] == "MATCH":
+                    matches.append(item)
+                elif item["decision"] in ("NEEDS_REVIEW", "NEEDS_REVIEW_CONFLICT"):
+                    needs_review.append(item)
+                elif item["decision"] in ("REJECTED_FEEDBACK", "REJECTED_CONFLICT") or item["match_prob"] >= 0.25:
+                    rejected.append(item)
 
         matches.sort(key=lambda x: x["match_prob"], reverse=True)
         needs_review.sort(key=lambda x: x["match_prob"], reverse=True)
         rejected.sort(key=lambda x: x["match_prob"], reverse=True)
+        all_scored.sort(key=lambda x: (x["num_match"], -x["num_conflict"], x["match_prob"]), reverse=True)
 
-        return {
+        best_prob = max((x["match_prob"] for x in all_scored), default=0.0)
+        if matches:
+            catalog_status = "IN_CATALOG"
+            nearest_suggestions = []
+        elif needs_review:
+            catalog_status = "NEEDS_REVIEW_ONLY"
+            nearest_suggestions = []
+        else:
+            catalog_status = "OUT_OF_CATALOG"
+            nearest_suggestions = all_scored[:3]
+
+        out = {
             "mode": mode,
             "query_id": qid_clean,
+            "catalog_status": catalog_status,
+            "best_prob": round(float(best_prob), 4),
+            "nearest_suggestions": nearest_suggestions,
             "tau_used": round(tau_high_global, 3),
+            "tau_mode": "manual" if manual_tau else "auto",
             "tau_low": round(tau_low_global, 3),
             "tau_high": round(tau_high_global, 3),
+            "identity_sufficient": ident_global_ok,
+            "tfidf_scale_note": "normalized [0,1]" if self.has_separate_tfidf else "legacy Word+Char sum (may exceed 1.0)",
             "modalities": {"has_image": has_img, "has_text": has_txt},
             "query_attributes": self._serialize_attrs(q_attrs),
+            "counts": {
+                "total_matches": len(matches),
+                "total_needs_review": len(needs_review),
+                "total_rejected": len(rejected),
+            },
+            "trace": trace,
             "matches": matches[:20],
             "needs_review": needs_review[:15],
             "rejected_hard_negatives": rejected[:10],
         }
+        if debug or os.environ.get("PRODUCTMATCH_QA_DEBUG", "") == "1":
+            out["debug"] = {
+                "artifact_version": self.opt_cfg.get("version") if self.opt_cfg else "v3_base",
+                "feature_schema": len(self.opt_cfg.get("stage3_feature_cols", [])) if self.opt_cfg else len(self.cfg.get("feature_cols", [])),
+                "attr_schema_version": PARSER_SCHEMA_VERSION,
+                "gallery_count": int(len(self.gallery_df)),
+            }
+            qa_path = os.environ.get("PRODUCTMATCH_QA_LOG", "data/processed/qa_debug.jsonl")
+            try:
+                os.makedirs(os.path.dirname(os.path.abspath(qa_path)), exist_ok=True)
+                with open(qa_path, "a", encoding="utf-8") as f:
+                    f.write(json.dumps({"input": {"title": title, "has_image": has_img, "tau": tau, "query_id": qid_clean}, "response": out}, ensure_ascii=False) + "\n")
+            except Exception:
+                pass
+        return out
 
     def _serialize_attrs(self, attrs: dict) -> dict:
         return {
-            "storage_gb": attrs["storage"],
-            "weight_g": attrs["weight"],
-            "volume_ml": attrs["volume"],
-            "pack_count": attrs["pack"],
-            "tiers": sorted(attrs["tiers"]),
-            "model_codes": sorted(attrs["model_codes"]),
+            "product_type": attrs.get("product_type"),
+            "brands": sorted(attrs.get("brands") or ()),
+            "storage_gb": attrs.get("storage"),
+            "ram_gb": attrs.get("ram"),
+            "weight_g": attrs.get("weight"),
+            "volume_ml": attrs.get("volume"),
+            "battery_mah": attrs.get("battery_mah"),
+            "units_per_pack": attrs.get("units_per_pack"),
+            "pack_count": attrs.get("pack_count") or attrs.get("pack"),
+            "unit_weight_g": attrs.get("unit_weight_g"),
+            "unit_volume_ml": attrs.get("unit_volume_ml"),
+            "variant_tiers": sorted(attrs.get("variant_tiers") or ()),
+            "network_tiers": sorted(attrs.get("network_tiers") or ()),
+            "tiers": sorted(attrs.get("tiers") or ()),
+            "model_codes": sorted(attrs.get("model_codes") or ()),
         }

@@ -527,6 +527,9 @@
               <button type="button" onclick="resetQuery()" class="px-5 py-3.5 border border-line hover:border-ink text-[15px] font-medium text-ink transition-colors">
                 Đặt lại
               </button>
+              <button type="button" onclick="ingestShadowSku()" class="px-4 py-3.5 border border-line hover:border-cobalt text-[13px] font-medium text-ink transition-colors" title="Nạp SKU mới vào Hot Tier (Shadow Index) ngay lập tức không cần rebuild FAISS">
+                Nạp vào Hot Tier
+              </button>
             </div>
           </div>
 
@@ -542,6 +545,12 @@
               </p>
             </div>
           </div>
+        </div>
+
+        <!-- Out-of-Catalog Abstention Banner (shown when catalog_status === 'OUT_OF_CATALOG') -->
+        <div id="outOfCatalogBanner" class="hidden mb-6 border border-amber-600 bg-amber-50/60 px-5 py-4 text-[14px] text-ink">
+          <div class="font-semibold text-amber-800">Chưa có trong catalog nội bộ (OUT_OF_CATALOG)</div>
+          <p id="outOfCatalogText" class="text-[13px] text-muted mt-1"></p>
         </div>
 
         <!-- 3-Zone HITL Results Grid (flat lists, hairline rows, zero nested cards) -->
@@ -1113,6 +1122,24 @@
       }
     }
 
+    async function ingestShadowSku() {
+      const fd = new FormData();
+      fd.append('title', document.getElementById('titleInput').value);
+      const rawFile = document.getElementById('fileInput').files[0];
+      if (rawFile && !document.getElementById('chkNoImg').checked) {
+        fd.append('file', await compressImageFile(rawFile));
+      }
+      try {
+        const res = await apiFetch('/api/ingest', { method: 'POST', headers: authHeaders(), body: fd });
+        const out = await res.json();
+        if (!res.ok) throw new Error(out.detail || 'Nạp Hot Tier thất bại.');
+        showToast(`Đã nạp ${out.posting_id} vào Hot Tier (${out.shadow_count} SKU tạm).`);
+        await runSearch();
+      } catch (err) {
+        showToast(err.message || 'Lỗi nạp Hot Tier.', true);
+      }
+    }
+
     async function runSearch() {
       const btn = document.getElementById('btnSearch');
       const txt = document.getElementById('btnSearchText');
@@ -1173,27 +1200,50 @@
       }
 
       document.getElementById('attrBox').innerHTML = `
-        <div class="flex justify-between text-[13px] font-mono text-muted pb-3 mb-1 border-b border-line">
+        <div class="flex flex-wrap justify-between gap-2 text-[12px] font-mono text-muted pb-3 mb-1 border-b border-line">
           <span>Ảnh: <strong class="text-ink">${out.modalities.has_image ? 'Bật' : 'Tắt'}</strong></span>
           <span>Text: <strong class="text-ink">${out.modalities.has_text ? 'Bật' : 'Tắt'}</strong></span>
-          <span>&tau;: <strong class="text-cobalt">${out.tau_used}</strong></span>
+          <span>&tau;: <strong class="text-cobalt">${out.tau_used}</strong> (${escapeHtml(out.tau_mode || 'auto')})</span>
         </div>
-        ${attrRow('Dung lượng', a.storage_gb, 'GB')}
+        ${out.trace ? `<p class="text-[11px] font-mono text-muted pb-2 border-b border-line">Retrieval: img ${out.trace.img_cands} · pHash ${out.trace.phash_cands} · txt ${out.trace.txt_cands} · tf-idf ${out.trace.tfidf_cands}${out.trace.variant_cands ? ` · var ${out.trace.variant_cands}` : ''} → ${out.trace.scored_cands} chấm điểm</p>` : ''}
+        ${attrRow('Loại SP (type)', a.product_type)}
+        ${attrRow('Thương hiệu', (a.brands || []).length ? a.brands.join(', ') : null)}
+        ${attrRow('Dung lượng (ROM)', a.storage_gb, 'GB')}
+        ${attrRow('RAM', a.ram_gb, 'GB')}
+        ${attrRow('Pin', a.battery_mah, 'mAh')}
         ${attrRow('Khối lượng', a.weight_g, 'g')}
         ${attrRow('Thể tích', a.volume_ml, 'ml')}
-        ${attrRow('Đóng gói', a.pack_count)}
-        ${attrRow('Phiên bản (tiers)', a.tiers.length ? a.tiers.join(', ') : null)}
+        ${attrRow('Số lượng/gói', a.units_per_pack, 'ct')}
+        ${attrRow('Số gói (pack)', a.pack_count)}
+        ${attrRow('Biến thể', (a.variant_tiers || []).length ? a.variant_tiers.join(', ') : null)}
+        ${attrRow('Mạng', (a.network_tiers || []).length ? a.network_tiers.join(', ') : null)}
         <div class="flex items-start justify-between gap-4 py-2.5 text-[14px]">
           <span class="text-muted shrink-0">Mã SKU / Model</span>
           <span class="font-mono font-medium text-right ${a.model_codes.length ? 'text-cobalt' : 'text-slate-300'}">${a.model_codes.length ? escapeHtml(a.model_codes.join(', ')) : '--'}</span>
         </div>
+        ${out.tfidf_scale_note ? `<p class="text-[11px] text-muted pt-2 border-t border-line">TF-IDF: ${escapeHtml(out.tfidf_scale_note)}</p>` : ''}
       `;
 
+      const oocBanner = document.getElementById('outOfCatalogBanner');
+      if (oocBanner) {
+        if (out.catalog_status === 'OUT_OF_CATALOG') {
+          const sugg = (out.nearest_suggestions || []).map(s => `${s.title.slice(0, 48)} (${(s.match_prob * 100).toFixed(1)}%)`).join(' · ');
+          document.getElementById('outOfCatalogText').textContent =
+            `Điểm cao nhất ${((out.best_prob || 0) * 100).toFixed(1)}% < τ_low (${out.tau_low}). ` +
+            (sugg ? `Gợi ý gần nhất: ${sugg}` : 'Không có gợi ý gần.') +
+            ' Bạn có thể bấm "Nạp vào Hot Tier" để bổ sung SKU mới ngay.';
+          oocBanner.classList.remove('hidden');
+        } else {
+          oocBanner.classList.add('hidden');
+        }
+      }
       lastQueryId = out.query_id || '';
       const reviewItems = out.needs_review || [];
-      document.getElementById('matchCount').textContent = out.matches.length;
-      document.getElementById('reviewCount').textContent = reviewItems.length;
-      document.getElementById('rejectCount').textContent = out.rejected_hard_negatives.length;
+      const cts = out.counts || {};
+      const fmtCnt = (shown, tot) => (tot && tot > shown) ? `${shown}/${tot}` : `${shown}`;
+      document.getElementById('matchCount').textContent = fmtCnt(out.matches.length, cts.total_matches);
+      document.getElementById('reviewCount').textContent = fmtCnt(reviewItems.length, cts.total_needs_review);
+      document.getElementById('rejectCount').textContent = fmtCnt(out.rejected_hard_negatives.length, cts.total_rejected);
 
       document.getElementById('matchList').innerHTML = out.matches.map(rowTemplate).join('')
         || '<p class="text-[14px] text-muted py-10">Không có sản phẩm nào đạt ngưỡng &tau;_high.</p>';
@@ -1255,6 +1305,7 @@
               <span>Match <strong class="text-emerald-700">${item.num_match}</strong></span>
               <span>Conflict <strong class="${item.num_conflict > 0 ? 'text-red-600' : 'text-ink'}">${item.num_conflict}</strong></span>
             </div>
+            ${(item.reason_codes || []).length ? `<div class="mt-1.5 text-[10px] font-mono ${isReview ? 'text-amber-800' : 'text-red-600'}">${escapeHtml(item.reason_codes.join(' · '))}</div>` : ''}
             ${fbBtns}
           </div>
         </article>

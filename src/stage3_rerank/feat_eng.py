@@ -53,6 +53,18 @@ FEAT_COLS = [
     "is_img_missing", "is_txt_missing",
 ]
 
+# Chặng 4 extended schema (used by kaggle/train_v6_identity_84k.py; keeps FEAT_COLS intact for v3/v5)
+FEAT_COLS_V6 = FEAT_COLS + [
+    "phi_brand", "brand_conflict",
+    "phi_ram", "ram_conflict",
+    "phi_battery", "battery_conflict",
+    "phi_units_per_pack", "units_per_pack_conflict",
+    "phi_pack_count", "pack_count_conflict",
+    "phi_variant", "variant_conflict",
+    "phi_network", "network_conflict",
+    "identity_sufficient",
+]
+
 
 def _to_float_set(val) -> set[float]:
     if val is None:
@@ -258,8 +270,31 @@ def build_features_df(
     num_tok_conf = np.empty(M, dtype=np.float32)
     num_tok_sh = np.empty(M, dtype=np.float32)
 
+    from src.stage0_data.attr_extractor import compare_str_sets, is_identity_sufficient
+
+    phi_brand = np.zeros(M, dtype=np.float32)
+    phi_ram = np.zeros(M, dtype=np.float32)
+    phi_bat = np.zeros(M, dtype=np.float32)
+    phi_units = np.zeros(M, dtype=np.float32)
+    phi_pcount = np.zeros(M, dtype=np.float32)
+    phi_var = np.zeros(M, dtype=np.float32)
+    phi_net = np.zeros(M, dtype=np.float32)
+    ident_ok_arr = np.ones(M, dtype=np.float32)
+
     for i, (u, v) in enumerate(pairs):
         au, av = parsed[u], parsed[v]
+        raw_u, raw_v = attrs[u], attrs[v]
+        phi_brand[i] = float(compare_str_sets(raw_u.get("brands"), raw_v.get("brands")))
+        phi_ram[i] = float(compare_numeric_attr(raw_u.get("ram_all"), raw_v.get("ram_all"), tol=tol))
+        phi_bat[i] = float(compare_numeric_attr(raw_u.get("battery_mah_all"), raw_v.get("battery_mah_all"), tol=tol))
+        phi_units[i] = float(compare_numeric_attr(raw_u.get("units_per_pack_all"), raw_v.get("units_per_pack_all"), tol=0.0))
+        phi_pcount[i] = float(compare_numeric_attr(raw_u.get("pack_count_all"), raw_v.get("pack_count_all"), tol=0.0))
+        vu, vv = set(raw_u.get("variant_tiers") or ()), set(raw_v.get("variant_tiers") or ())
+        phi_var[i] = 0.0 if (not vu or not vv) else (1.0 if vu == vv else -1.0)
+        nu_, nv_ = set(raw_u.get("network_tiers") or ()), set(raw_v.get("network_tiers") or ())
+        phi_net[i] = 0.0 if (not nu_ or not nv_) else (1.0 if (nu_ & nv_) else -1.0)
+        ident_ok_arr[i] = float(is_identity_sufficient(raw_u, has_img=True, has_txt=True))
+
         phi_storage[i] = compare_numeric_attr(au["storage"], av["storage"], tol=tol)
         phi_weight[i] = compare_numeric_attr(au["weight"], av["weight"], tol=tol)
         phi_volume[i] = compare_numeric_attr(au["volume"], av["volume"], tol=tol)
@@ -384,6 +419,14 @@ def build_features_df(
         "tier_match": tier_match, "tier_conflict": tier_conf,
         "code_jaccard": code_jacc, "code_conflict": code_conf, "near_miss_code": near_miss,
         "num_match": num_match, "num_hard_conflict": num_hard_conflict, "num_conflict": num_conflict,
+        "phi_brand": phi_brand, "brand_conflict": (phi_brand == -1).astype(np.float32),
+        "phi_ram": phi_ram, "ram_conflict": (phi_ram == -1).astype(np.float32),
+        "phi_battery": phi_bat, "battery_conflict": (phi_bat == -1).astype(np.float32),
+        "phi_units_per_pack": phi_units, "units_per_pack_conflict": (phi_units == -1).astype(np.float32),
+        "phi_pack_count": phi_pcount, "pack_count_conflict": (phi_pcount == -1).astype(np.float32),
+        "phi_variant": phi_var, "variant_conflict": (phi_var == -1).astype(np.float32),
+        "phi_network": phi_net, "network_conflict": (phi_net == -1).astype(np.float32),
+        "identity_sufficient": ident_ok_arr,
         "is_img_missing": np.zeros(M, dtype=np.float32),
         "is_txt_missing": np.zeros(M, dtype=np.float32),
     })

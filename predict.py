@@ -14,10 +14,40 @@ from PIL import Image
 from scipy.sparse import hstack
 from transformers import AutoTokenizer
 
-from models_def import ShopeeImageNet, ShopeeTextNet, compare_num_sets, get_img_transform, parse_attributes_dict
+from models_def import (
+    ShopeeImageNet,
+    ShopeeTextNet,
+    compare_num_sets,
+    evaluate_pair_decision,
+    get_img_transform,
+    is_identity_sufficient,
+    parse_attributes_dict,
+)
 from src.stage2_retrieval.candidate_gen import build_phash_lookup, sparse_cosine_top_k
 from src.stage3_rerank.feat_eng import jaccard
 from src.stage4_graph.post_process import graph_post_process
+
+
+def _load_feedback_must_not_link(path: str | None = None) -> set[tuple[str, str]]:
+    fp = path or os.environ.get("PRODUCTMATCH_FEEDBACK_FILE", "data/processed/feedback.jsonl")
+    pairs: set[tuple[str, str]] = set()
+    if not fp or not os.path.isfile(fp):
+        return pairs
+    with open(fp, "r", encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                rec = json.loads(line)
+                pair = (str(rec["query_id"]), str(rec["candidate_id"]))
+                if rec.get("decision") == "reject":
+                    pairs.add(pair)
+                elif rec.get("decision") == "match":
+                    pairs.discard(pair)
+            except Exception:
+                continue
+    return pairs
 
 
 def predict_dataset(
@@ -163,9 +193,9 @@ def predict_dataset(
                 "num_match": n_match, "num_conflict": n_conf,
                 "is_img_missing": int(not both_img), "is_txt_missing": int(not both_txt),
             })
-            pair_meta.append((pids[u], pids[v], n_conf))
+            pair_meta.append((u, v, pids[u], pids[v], both_img, both_txt))
 
-    directed_preds, conflicts = {}, set()
+    directed_preds, conflicts = {}, _load_feedback_must_not_link()
     if rows:
         feat_df = pd.DataFrame(rows)[cfg["feature_cols"]]
         reranker = lgb.Booster(model_file=f"{art_dir}/lgb_reranker_best.txt")
@@ -184,10 +214,17 @@ def predict_dataset(
             is_tx = feat_df["is_txt_missing"].to_numpy() == 1
             w_lgb = np.where(is_im, w_no_img, np.where(is_tx, w_no_txt, w_clean))
             probs = w_lgb * probs + (1.0 - w_lgb) * cb.predict_proba(feat_df)[:, 1]
-        for (pu, pv, n_conf), p in zip(pair_meta, probs):
+        for (u, v, pu, pv, both_img, both_txt), p in zip(pair_meta, probs):
+            canon = (min(pu, pv), max(pu, pv))
+            ident_ok = is_identity_sufficient(attrs[u], has_img=both_img, has_txt=both_txt)
+            guard = evaluate_pair_decision(
+                attrs[u], attrs[v], float(p), tau_high=tau,
+                must_not_link=((pu, pv) in conflicts or (pv, pu) in conflicts or canon in conflicts),
+                identity_ok=ident_ok,
+            )
             directed_preds[(pu, pv)] = float(p)
-            if n_conf >= 1:
-                conflicts.add((min(pu, pv), max(pu, pv)))
+            if guard["is_hard_conflict"]:
+                conflicts.add(canon)
 
     # 5. Graph Post-Processing + Conflict Pruning (+ isolated fallback when configured)
     pred_groups = graph_post_process(directed_preds, conflicts, pids, tau=tau, tau_soft=cfg.get("tau_soft"))

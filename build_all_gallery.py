@@ -46,11 +46,14 @@ def _resolve_file(local_path: str, filename: str) -> str:
 def _parsed_cols(titles: list[str]) -> dict[str, list]:
     parsed = [parse_attributes_dict(t) for t in titles]
     cols = {}
-    for k in ("storage", "weight", "volume", "pack"):
-        cols[k] = [p[k] for p in parsed]
-        cols[f"{k}_all"] = ["|".join(str(v) for v in p[f"{k}_all"]) for p in parsed]
-    cols["tiers"] = ["|".join(sorted(p["tiers"])) for p in parsed]
-    cols["model_codes"] = ["|".join(sorted(p["model_codes"])) for p in parsed]
+    for k in ("storage", "ram", "weight", "volume", "pack", "battery_mah", "units_per_pack", "pack_count", "unit_weight_g", "unit_volume_ml"):
+        cols[k] = [p.get(k) for p in parsed]
+        cols[f"{k}_all"] = ["|".join(str(v) for v in p.get(f"{k}_all", ())) for p in parsed]
+    for k in ("variant_tiers", "network_tiers", "tiers", "model_codes", "brands"):
+        cols[k] = ["|".join(sorted(p.get(k, ()))) for p in parsed]
+    cols["title_normalized"] = [normalize_search_text(t) for t in titles]
+    cols["product_type"] = [p.get("product_type") or "" for p in parsed]
+    cols["attr_schema_version"] = ["2.0"] * len(titles)
     return cols
 
 

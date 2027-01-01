@@ -1,0 +1,43 @@
+{
+  "precision": 0.8950930626057529,
+  "recall": 0.8519114969892172,
+  "pair_f1": 0.8729686098654709,
+  "rowwise_f1": 0.9174041339153256,
+  "recall_at_k": 0.990442515053914,
+  "val_f1_by_mode": {
+    "clean": 0.9142,
+    "no_img": 0.8667,
+    "no_txt": 0.681
+  },
+  "tau_by_mode": {
+    "clean": 0.8,
+    "no_img": 0.6,
+    "no_txt": 0.8
+  },
+  "test_ap": 0.9386791820535353,
+  "extra_sources_stats": {
+    "explicit_pairs": 4811,
+    "by_source": {
+      "abo": 4092,
+      "promapen": 719
+    },
+    "missing_img_pairs": 719
+  },
+  "extra_sources_eval": {
+    "abo": {
+      "pairs": 796,
+      "pos": 0,
+      "neg": 796,
+      "fp_rate_at_075": 0.0,
+      "ap": null
+    },
+    "promapen": {
+      "pairs": 151,
+      "pos": 112,
+      "neg": 39,
+      "fp_rate_at_075": 0.1282,
+      "ap": 0.9432
+    }
+  },
+  "elapsed_sec": 1061.0
+}

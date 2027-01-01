@@ -52,7 +52,7 @@ def test_attr_extraction_and_unit_normalization():
     # V2/V4 merged Stage 0 checks (zero torch dependency)
     phone = extract_attributes("Samsung Galaxy A54 5G 8GB/128GB 4G Dual SIM")
     assert phone["weight"] is None and len(phone["weight_all"]) == 0
-    assert 8.0 in phone["storage_vals"] and 128.0 in phone["storage_vals"]
+    assert 8.0 in phone["ram_vals"] and 128.0 in phone["storage_vals"]
     assert compare_numeric_attr(phone["storage_all"], [128.0]) == 1
     assert clean_bytes_literal("b\"JOHNSON'S Baby Powder 300 gr\"") == "JOHNSON'S Baby Powder 300 gr"
     assert normalize_search_text("Smartwacth M4 Smart Watch blutooth chager ear buds head phone") == "smartwatch M4 smartwatch bluetooth charger earbuds headphone"

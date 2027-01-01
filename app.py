@@ -285,6 +285,9 @@ def get_status():
         "security_mode": "Protected" if API_KEY else "Public Demo",
         "auth_required": bool(API_KEY),
         "must_not_link_count": len(getattr(engine, "must_not_link", ())),
+        "shadow_count": len(getattr(engine, "_shadow_items", ())),
+        "attr_schema_version": "2.0",
+        "tfidf_scale_note": "normalized [0,1]" if getattr(engine, "has_separate_tfidf", False) else "legacy Word+Char sum (may exceed 1.0)",
         "architecture": {
             "image_backbone": img_label,
             "text_backbone": "Multilingual-E5-Base",
@@ -328,6 +331,32 @@ async def batch_predict(
     )
 
 
+@app.post("/api/ingest", dependencies=[Depends(require_api_key)])
+async def ingest_product(
+    request: Request,
+    title: Optional[str] = Form(""),
+    posting_id: Optional[str] = Form(""),
+    brand: Optional[str] = Form(""),
+    file: Optional[UploadFile] = File(None),
+):
+    """Add a brand-new SKU to the session Hot Tier / Shadow Index without rebuilding FAISS."""
+    _check_rate_limit(request, "ingest", max_requests=60, window_sec=60.0)
+    img = None
+    if file is not None and file.filename:
+        content = await file.read()
+        if len(content) > MAX_IMAGE_BYTES:
+            raise HTTPException(status_code=413, detail="Ảnh vượt quá giới hạn 10 MB.")
+        try:
+            img = Image.open(io.BytesIO(content))
+            img.load()
+        except (UnidentifiedImageError, OSError) as e:
+            raise HTTPException(status_code=400, detail=f"Invalid or corrupted image file: {e}")
+    try:
+        return engine.ingest_item(image=img, title=title or "", posting_id=posting_id or "", brand=brand or "")
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
 @app.post("/api/feedback", dependencies=[Depends(require_api_key)])
 def submit_feedback(
     request: Request,
@@ -344,6 +373,27 @@ def submit_feedback(
     return {"ok": True, "record": rec, "must_not_link_count": len(engine.must_not_link)}
 
 
+@app.get("/api/qa/lookup/{posting_id}", dependencies=[Depends(require_api_key)])
+def qa_lookup(posting_id: str):
+    """Diagnostic lookup confirming whether a target posting_id exists in the loaded gallery."""
+    df = engine.gallery_df
+    hits = df[df["posting_id"].astype(str) == str(posting_id)]
+    if len(hits) == 0:
+        return {"found": False, "posting_id": posting_id, "gallery_size": int(len(df))}
+    r = hits.iloc[0]
+    return {
+        "found": True,
+        "posting_id": str(r["posting_id"]),
+        "source": str(r["source"]) if "source" in r else "shopee",
+        "title": str(r["title"]),
+        "has_img": bool(r["has_img"]) if "has_img" in r else False,
+        "has_txt": bool(r["has_txt"]) if "has_txt" in r else True,
+        "product_type": str(r["product_type"]) if "product_type" in r else "",
+        "brands": str(r["brands"]) if "brands" in r else "",
+        "gallery_size": int(len(df)),
+    }
+
+
 @app.post("/api/search", dependencies=[Depends(require_api_key)])
 async def search_product(
     request: Request,
@@ -353,6 +403,7 @@ async def search_product(
     disable_text: bool = Form(False),
     tau: Optional[float] = Form(None),
     query_id: Optional[str] = Form(""),
+    debug: bool = Form(False),
     file: Optional[UploadFile] = File(None),
 ):
     _check_rate_limit(request, "search", max_requests=60, window_sec=60.0)
@@ -379,7 +430,7 @@ async def search_product(
     query_title = "" if disable_text else (title or "")
     t0 = time.perf_counter()
     try:
-        out = engine.search(image=img, title=query_title, tau=tau, query_id=query_id or "")
+        out = engine.search(image=img, title=query_title, tau=tau, query_id=query_id or "", debug=debug)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     latency_ms = round((time.perf_counter() - t0) * 1000, 1)

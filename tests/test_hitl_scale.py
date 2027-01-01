@@ -71,11 +71,18 @@ def _make_stub_engine(tmp_path: Path, probs: list[float], conflicts: list[int], 
     eng.cfg = {"best_tau": 0.75, "tau_by_mode": {"clean": 0.75, "no_img": 0.60, "no_txt": 0.80}, "emb_dim": 4, "k_top": 5, "feature_cols": ["s_img"]}
     eng.opt_models = []
     eng.opt_cfg = None
+    eng.v6_models = []
+    eng.v6_cfg = None
     eng.cb_reranker = None
     eng.cross_encoder = None
     eng.has_separate_tfidf = False
     eng.feedback_path = str(tmp_path / "feedback.jsonl")
     eng.must_not_link = eng._load_must_not_link()
+    eng.shadow_path = str(tmp_path / "shadow_index.jsonl")
+    eng.shadow_ttl_sec = 86400.0
+    eng.shadow_max_items = 500
+    eng._shadow_items = []
+    eng.tau_low_by_mode = {"clean": 0.40, "no_img": 0.45, "no_txt": 0.40}
     eng.gallery_df = pd.DataFrame({
         "posting_id": posting_ids,
         "title": [f"Product {p} test title long enough" for p in posting_ids],
@@ -128,7 +135,7 @@ def test_hitl_three_zones_and_must_not_link(tmp_path: Path):
     assert {x["posting_id"] for x in out["needs_review"]} == {"p_conflict_hi", "p_gray"}
     assert [x["decision"] for x in out["needs_review"] if x["posting_id"] == "p_conflict_hi"] == ["NEEDS_REVIEW_CONFLICT"]
     assert [x["decision"] for x in out["needs_review"] if x["posting_id"] == "p_gray"] == ["NEEDS_REVIEW"]
-    assert out["tau_low"] == 0.4 and out["tau_high"] == 0.75
+    assert out["tau_low"] == 0.45 and out["tau_high"] == 0.75
 
     # Feedback 'reject' immediately persists to JSONL and blocks rematching in RAM
     eng.record_feedback("q_1", "p_match", "reject", reason="wrong color")
@@ -162,3 +169,52 @@ def test_feedback_endpoint_validation(tmp_path: Path, monkeypatch):
     res = app_mod.submit_feedback(req, query_id="q1", candidate_id="c1", decision="reject", reason="diff spec")
     assert res["ok"] is True and res["must_not_link_count"] == 1
     assert ("q1", "c1") in app_mod.engine.must_not_link
+
+
+def test_out_of_catalog_and_no_img_tau_low(tmp_path: Path):
+    eng = _make_stub_engine(
+        tmp_path,
+        probs=[0.42, 0.30, 0.15],
+        conflicts=[0, 0, 0],
+        posting_ids=["p_a", "p_b", "p_c"],
+    )
+    out = eng.search(title="apple iphone 128gb test long query", query_id="q_ooc")
+    assert eng.tau_low_by_mode["no_img"] == 0.45
+    assert out["tau_low"] == 0.45
+    assert out["catalog_status"] == "OUT_OF_CATALOG"
+    assert out["matches"] == []
+    assert out["needs_review"] == []
+    assert len(out["nearest_suggestions"]) > 0
+    assert out["nearest_suggestions"][0]["posting_id"] == "p_a"
+
+
+def test_shadow_ingest_and_search(tmp_path: Path):
+    eng = _make_stub_engine(
+        tmp_path,
+        probs=[0.20],
+        conflicts=[0],
+        posting_ids=["p_old"],
+    )
+    info = eng.ingest_item(title="TestShadowPhone Z99 512GB", posting_id="sh_z99", brand="TestBrand")
+    assert info["source"] == "shadow" and info["posting_id"] == "sh_z99"
+    out = eng.search(title="TestShadowPhone Z99 512GB", query_id="q_sh")
+    hit = next((x for x in out["matches"] + out["needs_review"] if x["posting_id"] == "sh_z99"), None)
+    assert hit is not None and hit["source"] == "shadow" and hit["is_shadow"] is True
+
+    # Reload from persistent JSONL and verify vector + metadata survived
+    assert Path(eng.shadow_path).is_file()
+    reloaded = eng._load_shadow()
+    assert len(reloaded) == 1 and reloaded[0]["posting_id"] == "sh_z99"
+    assert reloaded[0]["txt_emb"].shape == (4,)
+    assert isinstance(reloaded[0]["attrs"]["brands"], set)
+
+
+def test_ingest_endpoint_empty_returns_400():
+    import asyncio
+    pytest.importorskip("torch")
+    import app as app_mod
+
+    req = Request({"type": "http", "method": "POST", "path": "/api/ingest", "headers": [], "client": ("127.0.0.1", 12346)})
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(app_mod.ingest_product(req, title="", posting_id="", brand="", file=None))
+    assert exc.value.status_code == 400

@@ -11,22 +11,52 @@ from PIL import Image
 from scipy.sparse import hstack, save_npz
 from transformers import AutoTokenizer
 
-from models_def import ShopeeImageNet, ShopeeTextNet, get_img_transform, parse_attributes_dict
+from models_def import (
+    PARSER_SCHEMA_VERSION,
+    ShopeeImageNet,
+    ShopeeTextNet,
+    get_img_transform,
+    normalize_search_text,
+    parse_attributes_dict,
+)
 
 
-def _ensure_attributes(df: pd.DataFrame) -> pd.DataFrame:
-    attr_cols = ("storage", "weight", "volume", "pack", "tiers", "model_codes")
-    if all(c in df.columns for c in attr_cols):
-        return df
+def _ensure_attributes(df: pd.DataFrame, force: bool = False) -> pd.DataFrame:
+    attr_cols = (
+        "storage", "ram", "weight", "volume", "pack",
+        "battery_mah", "units_per_pack", "pack_count", "unit_weight_g", "unit_volume_ml",
+        "variant_tiers", "network_tiers", "tiers", "model_codes", "brands", "product_type", "title_normalized",
+    )
+    if not force and all(c in df.columns for c in attr_cols) and "attr_schema_version" in df.columns:
+        if (df["attr_schema_version"] == PARSER_SCHEMA_VERSION).all():
+            return df
     out = df.copy()
-    parsed = [parse_attributes_dict(t) for t in out["title"].fillna("").astype(str)]
-    out["storage"] = [p["storage"] for p in parsed]
-    out["weight"] = [p["weight"] for p in parsed]
-    out["volume"] = [p["volume"] for p in parsed]
-    out["pack"] = [p["pack"] for p in parsed]
-    out["tiers"] = ["|".join(sorted(p["tiers"])) for p in parsed]
-    out["model_codes"] = ["|".join(sorted(p["model_codes"])) for p in parsed]
+    titles = out["title"].fillna("").astype(str).tolist()
+    brands = out["brand"].tolist() if "brand" in out.columns else [None] * len(out)
+    parsed = [
+        parse_attributes_dict(t, explicit_brand=eb if pd.notna(eb) else None)
+        for t, eb in zip(titles, brands)
+    ]
+    for k in ("storage", "ram", "weight", "volume", "pack", "battery_mah", "units_per_pack", "pack_count", "unit_weight_g", "unit_volume_ml"):
+        out[k] = [p[k] for p in parsed]
+    for k in ("storage_all", "ram_all", "weight_all", "volume_all", "pack_all", "battery_mah_all", "units_per_pack_all", "pack_count_all", "unit_weight_g_all", "unit_volume_ml_all"):
+        out[k] = ["|".join(str(v) for v in p[k]) for p in parsed]
+    for k in ("variant_tiers", "network_tiers", "tiers", "model_codes", "brands"):
+        out[k] = ["|".join(sorted(p[k])) for p in parsed]
+    out["title_normalized"] = [normalize_search_text(t) for t in titles]
+    out["product_type"] = [p["product_type"] or "" for p in parsed]
+    out["attr_schema_version"] = PARSER_SCHEMA_VERSION
     return out
+
+
+def refresh_gallery_attributes(art_dir: str = "models/productmatch_deploy_v3") -> int:
+    """Refresh only attribute columns in gallery.parquet (keeps row order, IDs, embeddings untouched)."""
+    p = f"{art_dir}/gallery.parquet"
+    df = pd.read_parquet(p)
+    updated = _ensure_attributes(df, force=True)
+    updated.to_parquet(p, index=False)
+    print(f"Refreshed {len(updated):,} rows in {p} -> attr_schema_version={PARSER_SCHEMA_VERSION}")
+    return len(updated)
 
 
 def build_gallery_index(
@@ -183,7 +213,11 @@ def main():
     parser.add_argument("--data-path", default="models/productmatch_deploy_v3/train_folds.parquet")
     parser.add_argument("--img-dir", default="data/raw/multimodal-product-matching-challenge/train_images")
     parser.add_argument("--fold", type=int, default=4, help="Fold filter (-1 for all rows).")
+    parser.add_argument("--refresh-attrs-only", action="store_true", help="Refresh gallery.parquet attributes without re-encoding embeddings.")
     args = parser.parse_args()
+    if args.refresh_attrs_only:
+        refresh_gallery_attributes(args.art_dir)
+        return
     build_gallery_index(
         art_dir=args.art_dir,
         data_path=args.data_path,

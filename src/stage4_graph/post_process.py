@@ -83,7 +83,8 @@ def graph_post_process(
             for nbr, p_sym in cands:
                 if p_sym < tau_soft:
                     break
-                if prune_conflicts and p_sym < prune_cap:
+                if prune_conflicts:
+                    # Never let isolated fallback re-link a hard-conflicted or must_not_link pair
                     nbr_comp = nx.node_connected_component(G, nbr)
                     if any(_canon(pid, x) in canon_conflicts for x in nbr_comp):
                         continue
