@@ -1,6 +1,7 @@
-import base64
 import json
 import os
+import shutil
+import sqlite3
 import time
 import faiss
 import imagehash
@@ -132,11 +133,17 @@ class ProductMatchEngine:
                     except ValueError:
                         pass
         self._phash_mih = MultiIndexHash64(self._phash_u64, self._phash_valid)
+        # shortcut: single-node SQLite WAL + append-only JSONL WAL + atomic FAISS snapshots; move to PG + Redis + Vector DB for multi-node HA
         self.feedback_path = os.environ.get("PRODUCTMATCH_FEEDBACK_FILE", "data/processed/feedback.jsonl")
-        self.must_not_link = self._load_must_not_link()
         self.shadow_path = os.environ.get("PRODUCTMATCH_SHADOW_FILE", "data/processed/shadow_index.jsonl")
+        self.state_db_path = os.environ.get("PRODUCTMATCH_STATE_DB", "data/processed/productmatch_state.db")
+        self.snapshot_dir = os.environ.get("PRODUCTMATCH_SNAPSHOT_DIR", "data/processed/shadow_snapshots")
         self.shadow_ttl_sec = 86400.0
         self.shadow_max_items = 500
+        self.shadow_version = 0
+        self.last_seq_id = 0
+        self._init_state_db()
+        self.must_not_link = self._load_must_not_link()
         self._shadow_items: list[dict] = self._load_shadow()
         self.tau_low_by_mode = {"clean": 0.40, "no_img": 0.45, "no_txt": 0.40}
 
@@ -327,24 +334,105 @@ class ProductMatchEngine:
         except Exception:
             return 64
 
+    def _db_conn(self) -> sqlite3.Connection:
+        os.makedirs(os.path.dirname(os.path.abspath(self.state_db_path)), exist_ok=True)
+        conn = sqlite3.connect(self.state_db_path, timeout=10.0)
+        conn.execute("PRAGMA journal_mode=WAL;")
+        conn.execute("PRAGMA synchronous=NORMAL;")
+        return conn
+
+    def _init_state_db(self):
+        with self._db_conn() as conn:
+            conn.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS wal_events (
+                    seq_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    event_type TEXT NOT NULL,
+                    version INTEGER NOT NULL,
+                    payload_json TEXT NOT NULL,
+                    ts REAL NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS must_not_link (
+                    query_id TEXT NOT NULL,
+                    candidate_id TEXT NOT NULL,
+                    decision TEXT NOT NULL,
+                    reason TEXT NOT NULL DEFAULT '',
+                    seq_id INTEGER NOT NULL DEFAULT 0,
+                    ts REAL NOT NULL,
+                    PRIMARY KEY (query_id, candidate_id)
+                );
+                CREATE TABLE IF NOT EXISTS shadow_skus (
+                    posting_id TEXT PRIMARY KEY,
+                    seq_id INTEGER NOT NULL DEFAULT 0,
+                    version INTEGER NOT NULL DEFAULT 1,
+                    title TEXT NOT NULL,
+                    title_normalized TEXT NOT NULL,
+                    brand TEXT,
+                    attrs_json TEXT NOT NULL,
+                    phash TEXT NOT NULL DEFAULT '',
+                    img_emb BLOB,
+                    txt_emb BLOB,
+                    has_img INTEGER NOT NULL DEFAULT 0,
+                    has_txt INTEGER NOT NULL DEFAULT 0,
+                    ts REAL NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS snapshot_manifest (
+                    id INTEGER PRIMARY KEY CHECK (id = 1),
+                    current_version INTEGER NOT NULL DEFAULT 0,
+                    last_seq_id INTEGER NOT NULL DEFAULT 0,
+                    count INTEGER NOT NULL DEFAULT 0,
+                    index_mode TEXT NOT NULL DEFAULT 'flat',
+                    updated_at REAL NOT NULL
+                );
+                """
+            )
+            row = conn.execute("SELECT current_version, last_seq_id FROM snapshot_manifest WHERE id=1").fetchone()
+            if row:
+                self.shadow_version, self.last_seq_id = int(row[0]), int(row[1])
+            else:
+                mx = conn.execute("SELECT COALESCE(MAX(seq_id), 0) FROM wal_events").fetchone()[0]
+                self.last_seq_id = int(mx or 0)
+
+    def _append_wal(self, conn: sqlite3.Connection, event_type: str, version: int, payload: dict) -> int:
+        ts = round(time.time(), 3)
+        cur = conn.execute(
+            "INSERT INTO wal_events(event_type, version, payload_json, ts) VALUES (?, ?, ?, ?)",
+            (event_type, int(version), json.dumps(payload, ensure_ascii=False), ts),
+        )
+        seq_id = int(cur.lastrowid)
+        self.last_seq_id = seq_id
+        if self.shadow_path:
+            os.makedirs(os.path.dirname(os.path.abspath(self.shadow_path)), exist_ok=True)
+            ev = {"seq_id": seq_id, "version": int(version), "event_type": event_type, "ts": ts, **payload}
+            with open(self.shadow_path, "a", encoding="utf-8") as f:
+                f.write(json.dumps(ev, ensure_ascii=False) + "\n")
+        return seq_id
+
     def _load_must_not_link(self) -> set[tuple[str, str]]:
         pairs: set[tuple[str, str]] = set()
-        if not self.feedback_path or not os.path.isfile(self.feedback_path):
-            return pairs
-        with open(self.feedback_path, "r", encoding="utf-8") as f:
-            for line in f:
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    rec = json.loads(line)
-                    pair = (str(rec["query_id"]), str(rec["candidate_id"]))
-                    if rec.get("decision") == "reject":
+        if self.feedback_path and os.path.isfile(self.feedback_path):
+            with open(self.feedback_path, "r", encoding="utf-8") as f:
+                for line in f:
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        rec = json.loads(line)
+                        pair = (str(rec["query_id"]), str(rec["candidate_id"]))
+                        if rec.get("decision") == "reject":
+                            pairs.add(pair)
+                        elif rec.get("decision") == "match":
+                            pairs.discard(pair)
+                    except Exception:
+                        continue
+        if getattr(self, "state_db_path", None) and os.path.isfile(self.state_db_path):
+            with self._db_conn() as conn:
+                for qid, cid, dec in conn.execute("SELECT query_id, candidate_id, decision FROM must_not_link ORDER BY seq_id ASC"):
+                    pair = (str(qid), str(cid))
+                    if dec == "reject":
                         pairs.add(pair)
-                    elif rec.get("decision") == "match":
+                    elif dec == "match":
                         pairs.discard(pair)
-                except Exception:
-                    continue
         return pairs
 
     def record_feedback(self, query_id: str, candidate_id: str, decision: str, reason: str = "") -> dict:
@@ -353,15 +441,27 @@ class ProductMatchEngine:
         qid, cid = str(query_id).strip(), str(candidate_id).strip()
         if not qid or not cid:
             raise ValueError("query_id and candidate_id are required")
-        os.makedirs(os.path.dirname(os.path.abspath(self.feedback_path)), exist_ok=True)
+        ts = round(time.time(), 3)
         rec = {
             "query_id": qid[:160],
             "candidate_id": cid[:160],
             "decision": decision,
             "reason": str(reason or "").strip()[:300],
             "verified": True,
-            "ts": round(time.time(), 3),
+            "ts": ts,
         }
+        if getattr(self, "state_db_path", None):
+            with self._db_conn() as conn:
+                seq_id = self._append_wal(conn, f"feedback_{decision}", self.shadow_version, rec)
+                rec["seq_id"] = seq_id
+                conn.execute(
+                    """INSERT INTO must_not_link(query_id, candidate_id, decision, reason, seq_id, ts)
+                       VALUES (?, ?, ?, ?, ?, ?)
+                       ON CONFLICT(query_id, candidate_id) DO UPDATE SET
+                         decision=excluded.decision, reason=excluded.reason, seq_id=excluded.seq_id, ts=excluded.ts""",
+                    (rec["query_id"], rec["candidate_id"], decision, rec["reason"], seq_id, ts),
+                )
+        os.makedirs(os.path.dirname(os.path.abspath(self.feedback_path)), exist_ok=True)
         with open(self.feedback_path, "a", encoding="utf-8") as f:
             f.write(json.dumps(rec, ensure_ascii=False) + "\n")
         pair = (rec["query_id"], rec["candidate_id"])
@@ -373,67 +473,103 @@ class ProductMatchEngine:
 
     _SHADOW_SET_KEYS = ("tiers", "variant_tiers", "network_tiers", "model_codes", "brands")
 
+    def _deserialize_attrs(self, raw: dict | None) -> dict:
+        attrs = dict(raw or {})
+        for k in self._SHADOW_SET_KEYS:
+            attrs[k] = set(attrs.get(k) or ())
+        return attrs
+
     def _load_shadow(self) -> list[dict]:
-        if not self.shadow_path or not os.path.isfile(self.shadow_path):
+        if not getattr(self, "state_db_path", None) or not os.path.isfile(self.state_db_path):
             return []
         cutoff = time.time() - self.shadow_ttl_sec
         items: list[dict] = []
-        with open(self.shadow_path, "r", encoding="utf-8") as f:
-            for line in f:
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    rec = json.loads(line)
-                    if float(rec.get("ts", 0)) < cutoff:
-                        continue
-                    attrs = rec.get("attrs") or {}
-                    for k in self._SHADOW_SET_KEYS:
-                        attrs[k] = set(attrs.get(k) or ())
-                    img_b64 = rec.get("img_emb_b64")
-                    txt_b64 = rec.get("txt_emb_b64")
-                    items.append({
-                        "posting_id": str(rec["posting_id"]),
-                        "source": "shadow",
-                        "title": str(rec.get("title", "")),
-                        "title_normalized": str(rec.get("title_normalized", "")),
-                        "brand": rec.get("brand"),
-                        "attrs": attrs,
-                        "img_emb": np.frombuffer(base64.b64decode(img_b64), dtype=np.float32).copy() if img_b64 else None,
-                        "txt_emb": np.frombuffer(base64.b64decode(txt_b64), dtype=np.float32).copy() if txt_b64 else None,
-                        "phash": str(rec.get("phash", "")),
-                        "has_img": bool(rec.get("has_img", False)) and bool(img_b64),
-                        "has_txt": bool(rec.get("has_txt", False)) and bool(txt_b64),
-                        "ts": float(rec["ts"]),
-                    })
-                except Exception:
-                    continue
-        return items[-self.shadow_max_items :]
+        with self._db_conn() as conn:
+            rows = conn.execute(
+                """SELECT posting_id, seq_id, version, title, title_normalized, brand, attrs_json,
+                          phash, img_emb, txt_emb, has_img, has_txt, ts
+                   FROM shadow_skus WHERE ts >= ? ORDER BY seq_id ASC""",
+                (cutoff,),
+            ).fetchall()
+        for r in rows[-self.shadow_max_items :]:
+            img_b, txt_b = r[8], r[9]
+            items.append({
+                "posting_id": str(r[0]),
+                "seq_id": int(r[1]),
+                "version": int(r[2]),
+                "source": "shadow",
+                "title": str(r[3]),
+                "title_normalized": str(r[4]),
+                "brand": r[5],
+                "attrs": self._deserialize_attrs(json.loads(r[6]) if r[6] else {}),
+                "phash": str(r[7] or ""),
+                "img_emb": np.frombuffer(img_b, dtype=np.float32).copy() if img_b else None,
+                "txt_emb": np.frombuffer(txt_b, dtype=np.float32).copy() if txt_b else None,
+                "has_img": bool(r[10]) and bool(img_b),
+                "has_txt": bool(r[11]) and bool(txt_b),
+                "ts": float(r[12]),
+            })
+        return items
 
-    def _save_shadow(self):
-        if not self.shadow_path:
-            return
-        os.makedirs(os.path.dirname(os.path.abspath(self.shadow_path)), exist_ok=True)
-        tmp_path = f"{self.shadow_path}.tmp"
-        with open(tmp_path, "w", encoding="utf-8") as f:
-            for s in self._shadow_items:
-                attrs = {k: (sorted(v) if isinstance(v, set) else v) for k, v in (s.get("attrs") or {}).items()}
-                rec = {
-                    "posting_id": s["posting_id"],
-                    "source": "shadow",
-                    "title": s["title"],
-                    "title_normalized": s["title_normalized"],
-                    "brand": s["brand"],
-                    "attrs": attrs,
-                    "img_emb_b64": base64.b64encode(np.asarray(s["img_emb"], dtype=np.float32).tobytes()).decode("ascii") if s.get("img_emb") is not None else None,
-                    "txt_emb_b64": base64.b64encode(np.asarray(s["txt_emb"], dtype=np.float32).tobytes()).decode("ascii") if s.get("txt_emb") is not None else None,
-                    "phash": s["phash"],
-                    "has_img": s["has_img"],
-                    "has_txt": s["has_txt"],
-                    "ts": s["ts"],
-                }
-                f.write(json.dumps(rec, ensure_ascii=False) + "\n")
-        os.replace(tmp_path, self.shadow_path)
+    def _build_shadow_snapshot(self, version: int, last_seq_id: int) -> dict:
+        """Build an immutable versioned FAISS snapshot and atomically swap the 'current' symlink."""
+        from src.stage2_retrieval.candidate_gen import build_faiss_index
+
+        snap_root = os.path.abspath(self.snapshot_dir)
+        os.makedirs(snap_root, exist_ok=True)
+        tmp_dir = os.path.join(snap_root, f".v{version}.tmp")
+        ver_dir = os.path.join(snap_root, f"v{version}")
+        if os.path.exists(tmp_dir):
+            shutil.rmtree(tmp_dir)
+        os.makedirs(tmp_dir, exist_ok=True)
+        index_mode = "flat"
+        try:
+            import faiss
+
+            for field, flag in (("txt_emb", "has_txt"), ("img_emb", "has_img")):
+                sub = [s for s in self._shadow_items if s.get(flag) and s.get(field) is not None]
+                if not sub:
+                    continue
+                E = np.vstack([np.asarray(s[field], dtype=np.float32) for s in sub])
+                idx, index_mode = build_faiss_index(E, mode="auto")
+                faiss.write_index(idx, os.path.join(tmp_dir, f"{field[:3]}.faiss"))
+                with open(os.path.join(tmp_dir, f"{field[:3]}_ids.json"), "w", encoding="utf-8") as f:
+                    json.dump([s["posting_id"] for s in sub], f)
+        except ImportError:
+            index_mode = "none"
+        manifest = {
+            "current_version": int(version),
+            "last_seq_id": int(last_seq_id),
+            "count": len(self._shadow_items),
+            "index_mode": index_mode,
+            "updated_at": round(time.time(), 3),
+        }
+        with open(os.path.join(tmp_dir, "manifest.json"), "w", encoding="utf-8") as f:
+            json.dump(manifest, f)
+        if os.path.exists(ver_dir):
+            shutil.rmtree(ver_dir)
+        os.replace(tmp_dir, ver_dir)
+
+        # Atomic symlink swap so concurrent readers never observe a half-written index
+        link_tmp = os.path.join(snap_root, ".current.tmp")
+        link_cur = os.path.join(snap_root, "current")
+        if os.path.lexists(link_tmp):
+            os.unlink(link_tmp)
+        os.symlink(f"v{version}", link_tmp)
+        os.replace(link_tmp, link_cur)
+
+        man_tmp = os.path.join(snap_root, ".manifest.tmp")
+        with open(man_tmp, "w", encoding="utf-8") as f:
+            json.dump(manifest, f)
+        os.replace(man_tmp, os.path.join(snap_root, "manifest.json"))
+
+        # Retain only the 2 newest immutable snapshot versions on disk
+        vers = sorted(
+            [int(d[1:]) for d in os.listdir(snap_root) if d.startswith("v") and d[1:].isdigit()],
+        )
+        for old_v in vers[:-2]:
+            shutil.rmtree(os.path.join(snap_root, f"v{old_v}"), ignore_errors=True)
+        return manifest
 
     def _prune_shadow(self) -> bool:
         if not self._shadow_items:
@@ -444,7 +580,7 @@ class ProductMatchEngine:
         return len(self._shadow_items) != before
 
     def ingest_item(self, image: Image.Image | None = None, title: str = "", posting_id: str = "", brand: str = "") -> dict:
-        """Session Hot Tier / Shadow Index: ingest a new SKU on the fly without rebuilding FAISS or retraining."""
+        """Append SKU event to WAL, upsert metadata in SQLite WAL, and swap immutable FAISS snapshot."""
         if image is None and (not title or not title.strip()):
             raise ValueError("Phải cung cấp ít nhất hình ảnh hoặc tiêu đề để nạp SKU mới.")
         self._prune_shadow()
@@ -463,27 +599,75 @@ class ProductMatchEngine:
             q_txt_emb = self.txt_model.extract(enc["input_ids"], enc["attention_mask"]).cpu().numpy()[0].astype(np.float32)
         pid = str(posting_id or "").strip()[:120] or f"shadow_{int(time.time() * 1000)}"
         attrs = parse_attributes_dict(norm_title, explicit_brand=brand or None)
+        attrs_json = json.dumps({k: (sorted(v) if isinstance(v, set) else v) for k, v in attrs.items()}, ensure_ascii=False)
+        brand_val = brand.strip() or (", ".join(sorted(attrs.get("brands") or ())) or None)
+        title_val = str(title).strip() if has_txt else f"[Image-only SKU {pid}]"
+        ts = time.time()
+        new_ver = self.shadow_version + 1
+        with self._db_conn() as conn:
+            seq_id = self._append_wal(conn, "sku_ingest", new_ver, {
+                "posting_id": pid,
+                "title": title_val,
+                "brand": brand_val,
+                "has_img": has_img,
+                "has_txt": has_txt,
+                "phash": q_phash,
+            })
+            conn.execute(
+                """INSERT INTO shadow_skus(
+                       posting_id, seq_id, version, title, title_normalized, brand, attrs_json,
+                       phash, img_emb, txt_emb, has_img, has_txt, ts
+                   ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                   ON CONFLICT(posting_id) DO UPDATE SET
+                       seq_id=excluded.seq_id, version=excluded.version, title=excluded.title,
+                       title_normalized=excluded.title_normalized, brand=excluded.brand,
+                       attrs_json=excluded.attrs_json, phash=excluded.phash,
+                       img_emb=excluded.img_emb, txt_emb=excluded.txt_emb,
+                       has_img=excluded.has_img, has_txt=excluded.has_txt, ts=excluded.ts""",
+                (
+                    pid, seq_id, new_ver, title_val, norm_title, brand_val, attrs_json, q_phash,
+                    q_img_emb.tobytes() if q_img_emb is not None else None,
+                    q_txt_emb.tobytes() if q_txt_emb is not None else None,
+                    int(has_img), int(has_txt), ts,
+                ),
+            )
+            conn.execute("DELETE FROM shadow_skus WHERE ts < ?", (ts - self.shadow_ttl_sec,))
         entry = {
             "posting_id": pid,
+            "seq_id": seq_id,
+            "version": new_ver,
             "source": "shadow",
-            "title": str(title).strip() if has_txt else f"[Image-only SKU {pid}]",
+            "title": title_val,
             "title_normalized": norm_title,
-            "brand": brand.strip() or (", ".join(sorted(attrs.get("brands") or ())) or None),
+            "brand": brand_val,
             "attrs": attrs,
             "img_emb": q_img_emb,
             "txt_emb": q_txt_emb,
             "phash": q_phash,
             "has_img": has_img,
             "has_txt": has_txt,
-            "ts": time.time(),
+            "ts": ts,
         }
         self._shadow_items = [s for s in self._shadow_items if s["posting_id"] != pid]
         self._shadow_items.append(entry)
         self._prune_shadow()
-        self._save_shadow()
+        manifest = self._build_shadow_snapshot(new_ver, seq_id)
+        with self._db_conn() as conn:
+            conn.execute(
+                """INSERT INTO snapshot_manifest(id, current_version, last_seq_id, count, index_mode, updated_at)
+                   VALUES (1, ?, ?, ?, ?, ?)
+                   ON CONFLICT(id) DO UPDATE SET
+                       current_version=excluded.current_version, last_seq_id=excluded.last_seq_id,
+                       count=excluded.count, index_mode=excluded.index_mode, updated_at=excluded.updated_at""",
+                (manifest["current_version"], manifest["last_seq_id"], manifest["count"], manifest["index_mode"], manifest["updated_at"]),
+            )
+        self.shadow_version = new_ver
         return {
             "posting_id": pid,
             "source": "shadow",
+            "seq_id": seq_id,
+            "version": new_ver,
+            "index_mode": manifest["index_mode"],
             "title": entry["title"],
             "has_img": has_img,
             "has_txt": has_txt,

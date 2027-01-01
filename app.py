@@ -286,6 +286,8 @@ def get_status():
         "auth_required": bool(API_KEY),
         "must_not_link_count": len(getattr(engine, "must_not_link", ())),
         "shadow_count": len(getattr(engine, "_shadow_items", ())),
+        "snapshot_version": getattr(engine, "shadow_version", 0),
+        "wal_seq_id": getattr(engine, "last_seq_id", 0),
         "attr_schema_version": "2.0",
         "tfidf_scale_note": "normalized [0,1]" if getattr(engine, "has_separate_tfidf", False) else "legacy Word+Char sum (may exceed 1.0)",
         "architecture": {

@@ -77,10 +77,15 @@ def _make_stub_engine(tmp_path: Path, probs: list[float], conflicts: list[int], 
     eng.cross_encoder = None
     eng.has_separate_tfidf = False
     eng.feedback_path = str(tmp_path / "feedback.jsonl")
-    eng.must_not_link = eng._load_must_not_link()
     eng.shadow_path = str(tmp_path / "shadow_index.jsonl")
+    eng.state_db_path = str(tmp_path / "productmatch_state.db")
+    eng.snapshot_dir = str(tmp_path / "shadow_snapshots")
     eng.shadow_ttl_sec = 86400.0
     eng.shadow_max_items = 500
+    eng.shadow_version = 0
+    eng.last_seq_id = 0
+    eng._init_state_db()
+    eng.must_not_link = eng._load_must_not_link()
     eng._shadow_items = []
     eng.tau_low_by_mode = {"clean": 0.40, "no_img": 0.45, "no_txt": 0.40}
     eng.gallery_df = pd.DataFrame({
@@ -197,16 +202,29 @@ def test_shadow_ingest_and_search(tmp_path: Path):
     )
     info = eng.ingest_item(title="TestShadowPhone Z99 512GB", posting_id="sh_z99", brand="TestBrand")
     assert info["source"] == "shadow" and info["posting_id"] == "sh_z99"
+    assert info["seq_id"] == 1 and info["version"] == 1
     out = eng.search(title="TestShadowPhone Z99 512GB", query_id="q_sh")
     hit = next((x for x in out["matches"] + out["needs_review"] if x["posting_id"] == "sh_z99"), None)
     assert hit is not None and hit["source"] == "shadow" and hit["is_shadow"] is True
 
-    # Reload from persistent JSONL and verify vector + metadata survived
-    assert Path(eng.shadow_path).is_file()
+    # Second ingest appends to WAL (seq_id=2) and swaps symlink atomically to v2
+    info2 = eng.ingest_item(title="TestShadowLaptop X1 1TB", posting_id="sh_x1", brand="TestBrand")
+    assert info2["seq_id"] == 2 and info2["version"] == 2
+    wal_lines = [json.loads(l) for l in Path(eng.shadow_path).read_text(encoding="utf-8").splitlines() if l.strip()]
+    assert [w["seq_id"] for w in wal_lines] == [1, 2]
+
+    # SQLite WAL reload preserves both SKUs, vectors, and metadata
+    assert Path(eng.state_db_path).is_file()
     reloaded = eng._load_shadow()
-    assert len(reloaded) == 1 and reloaded[0]["posting_id"] == "sh_z99"
+    assert {r["posting_id"] for r in reloaded} == {"sh_z99", "sh_x1"}
     assert reloaded[0]["txt_emb"].shape == (4,)
     assert isinstance(reloaded[0]["attrs"]["brands"], set)
+
+    # Atomic snapshot symlink & manifest match latest version
+    cur_link = Path(eng.snapshot_dir) / "current"
+    assert cur_link.is_symlink() and os.readlink(cur_link) == "v2"
+    manifest = json.loads((Path(eng.snapshot_dir) / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["current_version"] == 2 and manifest["last_seq_id"] == 2 and manifest["count"] == 2
 
 
 def test_ingest_endpoint_empty_returns_400():
