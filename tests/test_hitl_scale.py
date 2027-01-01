@@ -86,6 +86,7 @@ def _make_stub_engine(tmp_path: Path, probs: list[float], conflicts: list[int], 
     eng.last_seq_id = 0
     eng._init_state_db()
     eng.must_not_link = eng._load_must_not_link()
+    eng.must_link = eng._load_must_link()
     eng._shadow_items = []
     eng.tau_low_by_mode = {"clean": 0.40, "no_img": 0.45, "no_txt": 0.40}
     eng.gallery_df = pd.DataFrame({
@@ -153,6 +154,13 @@ def test_hitl_three_zones_and_must_not_link(tmp_path: Path):
     # Reload picks up persisted must_not_link
     assert ("q_1", "p_match") in eng._load_must_not_link()
 
+    # Feedback 'match' (Duyệt) immediately moves gray-zone candidate into matches with APPROVED_FEEDBACK
+    eng.record_feedback("q_1", "p_gray", "match", reason="verified")
+    out3 = eng.search(title="apple iphone 128gb test long query", tau=0.75, query_id="q_1")
+    assert any(x["posting_id"] == "p_gray" and "APPROVED_FEEDBACK" in x["reason_codes"] for x in out3["matches"])
+    assert all(x["posting_id"] != "p_gray" for x in out3["needs_review"])
+    assert ("q_1", "p_gray") in eng._load_must_link()
+
 
 def test_feedback_endpoint_validation(tmp_path: Path, monkeypatch):
     pytest.importorskip("torch")
@@ -200,6 +208,11 @@ def test_shadow_ingest_and_search(tmp_path: Path):
         conflicts=[0],
         posting_ids=["p_old"],
     )
+    vecs = {"TestShadowPhone": np.array([1, 0, 0, 0], dtype=np.float32), "TestShadowLaptop": np.array([0, 1, 0, 0], dtype=np.float32)}
+    class _Tok(dict):
+        def to(self, _): return self
+    eng.tokenizer = lambda text, *a, **kw: _Tok(input_ids=text, attention_mask=None)
+    eng.txt_model = SimpleNamespace(extract=lambda inp, _m: SimpleNamespace(cpu=lambda: SimpleNamespace(numpy=lambda: np.array([vecs["TestShadowLaptop"] if "Laptop" in str(inp) else vecs["TestShadowPhone"]], dtype=np.float32))))
     info = eng.ingest_item(title="TestShadowPhone Z99 512GB", posting_id="sh_z99", brand="TestBrand")
     assert info["source"] == "shadow" and info["posting_id"] == "sh_z99"
     assert info["seq_id"] == 1 and info["version"] == 1
@@ -236,3 +249,42 @@ def test_ingest_endpoint_empty_returns_400():
     with pytest.raises(HTTPException) as exc:
         asyncio.run(app_mod.ingest_product(req, title="", posting_id="", brand="", file=None))
     assert exc.value.status_code == 400
+
+
+def test_shadow_hardening_dedup_isolation_and_units(tmp_path: Path):
+    from src.stage0_data.attr_extractor import normalize_units, normalize_search_text
+
+    # D. Canonical unit normalization
+    assert normalize_units("Coffee 0.5 kg") == "Coffee 500g"
+    assert normalize_units("Coffee 0,5kg") == "Coffee 500g"
+    assert normalize_units("Coffee 500 gr") == "Coffee 500g"
+    assert normalize_units("Milk 0.22 L") == "Milk 220ml"
+    assert normalize_search_text("sạc dự phòng 10000 mah") == "powerbank 10000mah"
+
+    eng = _make_stub_engine(tmp_path, probs=[0.20], conflicts=[0], posting_ids=["p_old"])
+    from collections import OrderedDict
+    eng._session_shadow = OrderedDict()
+    eng.session_max_count = 500
+    eng.session_max_items = 50
+    eng.session_ttl_sec = 3600.0
+
+    # C. Session isolation + B. Idempotent dedup
+    r1 = eng.ingest_item(title="Coffee 0.5 kg Arabica", posting_id="s1", session_id="sess_A")
+    r2 = eng.ingest_item(title="Coffee 500 gr Arabica", posting_id="s2", session_id="sess_A")
+    assert r1["scope"] == "session" and r1["has_image"] is False and r1["has_text"] is True
+    assert r2["deduplicated"] is True and r2["posting_id"] == "s1"
+    # Session B must NOT see Session A's Hot Tier item
+    hits_b = eng._search_shadow(None, np.ones((1, 4), dtype=np.float32), None, {}, "q:coffee", 0.75, 0.45, True, mode="no_img", session_id="sess_B")
+    assert hits_b == []
+    # A. Mode no_txt must drop text-only shadow items immediately (no fake Img score)
+    hits_no_txt = eng._search_shadow(np.ones((1, 4), dtype=np.float32), None, None, {}, "q:img", 0.80, 0.40, True, mode="no_txt", session_id="sess_A")
+    assert hits_no_txt == []
+    # A. Text-only shadow hit cannot auto-match (capped at NEEDS_REVIEW with SHADOW_CAP_REVIEW)
+    hits_a = eng._search_shadow(None, np.ones((1, 4), dtype=np.float32), None, {}, "q:coffee", 0.60, 0.45, True, mode="no_img", session_id="sess_A")
+    assert len(hits_a) == 1 and hits_a[0]["decision"] == "NEEDS_REVIEW" and "SHADOW_CAP_REVIEW" in hits_a[0]["reason_codes"]
+
+    # C. Magic bytes validator rejects non-images
+    import app as app_mod
+    assert app_mod._is_valid_image_magic(b"\xff\xd8\xff\xe0abc") is True
+    assert app_mod._is_valid_image_magic(b"\x89PNG\r\n\x1a\nabc") is True
+    assert app_mod._is_valid_image_magic(b"NOT_AN_IMAGE_PAYLOAD") is False

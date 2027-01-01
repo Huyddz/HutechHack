@@ -112,9 +112,10 @@ def test_R12_mult_weight_1x500g_vs_12x500g():
 def test_R13_unit_equivalence_500g_vs_05kg():
     _, _, d = _decide("Kopiko Coffee 500g", "Kopiko Coffee 0.5kg")
     assert d["decision"] == "MATCH" and d["attr_status"]["weight"] == 1
-    assert "500g" in build_unit_query_variants("Kopiko Coffee 0.5kg")[0]
+    assert "500g" in normalize_search_text("Kopiko Coffee 0.5kg")
+    assert "0.5kg" in build_unit_query_variants("Kopiko Coffee 0.5kg")[0]
     assert "0.5kg" in build_unit_query_variants("Kopiko Coffee 500g")[0]
-    assert "220ml" in build_unit_query_variants("Milk 0.22L")[0]
+    assert "220ml" in normalize_search_text("Milk 0.22L")
 
 
 def test_R14_vietnamese_alias_dong_ho_thong_minh():

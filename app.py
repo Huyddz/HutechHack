@@ -36,14 +36,29 @@ CORS_ORIGINS = [
 ]
 
 MAX_IMAGE_BYTES = 10 * 1024 * 1024
+MAX_INGEST_IMAGE_BYTES = 5 * 1024 * 1024
 MAX_BATCH_BYTES = 25 * 1024 * 1024
+
+
+def _is_valid_image_magic(data: bytes) -> bool:
+    return (
+        data.startswith(b"\xff\xd8\xff")
+        or data.startswith(b"\x89PNG\r\n\x1a\n")
+        or data.startswith((b"GIF87a", b"GIF89a"))
+        or (len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP")
+    )
+
+
+def _session_id_from_req(request: Request) -> str:
+    raw = (request.headers.get("X-Session-ID") or "").strip()
+    return "".join(c for c in raw if c.isalnum() or c in "-_")[:64]
 
 app = FastAPI(title="ProductMatch Local Web Service")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=CORS_ORIGINS,
     allow_methods=["GET", "POST"],
-    allow_headers=["Content-Type", "X-API-Key", "ngrok-skip-browser-warning"],
+    allow_headers=["Content-Type", "X-API-Key", "X-Session-ID", "ngrok-skip-browser-warning"],
 )
 
 _rate_buckets: dict[str, deque[float]] = defaultdict(deque)
@@ -339,22 +354,32 @@ async def ingest_product(
     title: Optional[str] = Form(""),
     posting_id: Optional[str] = Form(""),
     brand: Optional[str] = Form(""),
+    promote_global: bool = Form(False),
     file: Optional[UploadFile] = File(None),
 ):
-    """Add a brand-new SKU to the session Hot Tier / Shadow Index without rebuilding FAISS."""
-    _check_rate_limit(request, "ingest", max_requests=60, window_sec=60.0)
-    img = None
+    """Add a brand-new SKU to the isolated session Hot Tier (or global shadow store when promoted)."""
+    _check_rate_limit(request, "ingest", max_requests=10, window_sec=60.0)
+    import hashlib as _hashlib
+
+    img, img_sha = None, ""
     if file is not None and file.filename:
         content = await file.read()
-        if len(content) > MAX_IMAGE_BYTES:
-            raise HTTPException(status_code=413, detail="Ảnh vượt quá giới hạn 10 MB.")
+        if len(content) > MAX_INGEST_IMAGE_BYTES:
+            raise HTTPException(status_code=413, detail="Ảnh Hot Tier vượt quá giới hạn 5 MB.")
+        if not _is_valid_image_magic(content):
+            raise HTTPException(status_code=400, detail="Định dạng ảnh không hợp lệ (chỉ hỗ trợ JPEG/PNG/WEBP/GIF).")
+        img_sha = _hashlib.sha256(content).hexdigest()
         try:
             img = Image.open(io.BytesIO(content))
             img.load()
         except (UnidentifiedImageError, OSError) as e:
             raise HTTPException(status_code=400, detail=f"Invalid or corrupted image file: {e}")
+    sid = _session_id_from_req(request)
     try:
-        return engine.ingest_item(image=img, title=title or "", posting_id=posting_id or "", brand=brand or "")
+        return engine.ingest_item(
+            image=img, title=title or "", posting_id=posting_id or "", brand=brand or "",
+            session_id=sid, promote_global=promote_global, image_sha256=img_sha,
+        )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
 
@@ -430,9 +455,10 @@ async def search_product(
                     raise HTTPException(status_code=400, detail=f"Invalid or corrupted image file: {e}")
 
     query_title = "" if disable_text else (title or "")
+    sid = _session_id_from_req(request)
     t0 = time.perf_counter()
     try:
-        out = engine.search(image=img, title=query_title, tau=tau, query_id=query_id or "", debug=debug)
+        out = engine.search(image=img, title=query_title, tau=tau, query_id=query_id or "", debug=debug, session_id=sid)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     latency_ms = round((time.perf_counter() - t0) * 1000, 1)

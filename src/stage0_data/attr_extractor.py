@@ -222,11 +222,43 @@ def clean_bytes_literal(text: str) -> str:
     return s
 
 
+_NORM_UNIT_MASS_RE = re.compile(r"\b(\d+(?:[.,]\d+)?)\s*(kg|kilograms?|gr|grams?|g)\b", re.I)
+_NORM_UNIT_VOL_RE = re.compile(r"\b(\d+(?:[.,]\d+)?)\s*(l|liters?|litres?|ml)\b", re.I)
+_NORM_UNIT_COMPACT_RE = re.compile(r"\b(\d+(?:[.,]\d+)?)\s*(tb|gb|mb|mah|ah)\b", re.I)
+
+
+def _fmt_num(val: float) -> str:
+    return str(int(val)) if abs(val - round(val)) < 1e-6 else f"{val:g}"
+
+
+def normalize_units(text: str) -> str:
+    """Canonicalize measurement units (e.g. '0.5 kg', '0,5kg', '500 gr' -> '500g') without altering display title."""
+    if not text:
+        return ""
+    def _mass(m: re.Match) -> str:
+        val = float(m.group(1).replace(",", "."))
+        unit = m.group(2).lower()
+        return f"{_fmt_num(val * 1000.0)}g" if unit.startswith("k") else f"{_fmt_num(val)}g"
+    def _vol(m: re.Match) -> str:
+        val = float(m.group(1).replace(",", "."))
+        unit = m.group(2).lower()
+        return f"{_fmt_num(val * 1000.0)}ml" if unit.startswith("l") else f"{_fmt_num(val)}ml"
+    def _compact(m: re.Match) -> str:
+        num = m.group(1)
+        if "," in num:
+            num = num.replace(",", "") if re.match(r"^\d{1,3}(?:,\d{3})+$", num) else num.replace(",", ".")
+        return f"{num}{m.group(2)}"
+    s = _NORM_UNIT_MASS_RE.sub(_mass, text)
+    s = _NORM_UNIT_VOL_RE.sub(_vol, s)
+    return _NORM_UNIT_COMPACT_RE.sub(_compact, s)
+
+
 def normalize_search_text(text: str) -> str:
-    """Decode byte/escape literals and normalize narrow multilingual & compound/typo variants."""
+    """Decode byte/escape literals and normalize narrow multilingual, compound/typo, and unit variants."""
     s = clean_bytes_literal(text)
     for pat, repl in _SEARCH_TYPO_FIXES:
         s = pat.sub(repl, s)
+    s = normalize_units(s)
     return re.sub(r"\s+", " ", s).strip()
 
 

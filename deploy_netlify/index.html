@@ -786,9 +786,20 @@
       return `${API_BASE}${path}`;
     }
 
+    function getSessionId() {
+      let sid = localStorage.getItem('pm_session_id');
+      if (!sid) {
+        sid = 's_' + (crypto.randomUUID ? crypto.randomUUID().replace(/-/g, '').slice(0, 16) : Math.random().toString(36).slice(2, 18));
+        localStorage.setItem('pm_session_id', sid);
+      }
+      return sid;
+    }
+
     function authHeaders() {
+      const h = { 'X-Session-ID': getSessionId() };
       const k = sessionStorage.getItem('pm_api_key') || '';
-      return k ? { 'X-API-Key': k } : {};
+      if (k) h['X-API-Key'] = k;
+      return h;
     }
 
     function saveApiKey() {

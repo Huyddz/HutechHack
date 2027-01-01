@@ -1,3 +1,5 @@
+from collections import OrderedDict
+import hashlib
 import json
 import os
 import shutil
@@ -144,7 +146,12 @@ class ProductMatchEngine:
         self.last_seq_id = 0
         self._init_state_db()
         self.must_not_link = self._load_must_not_link()
+        self.must_link = self._load_must_link()
         self._shadow_items: list[dict] = self._load_shadow()
+        self._session_shadow: OrderedDict[str, list[dict]] = OrderedDict()
+        self.session_max_count = 500
+        self.session_max_items = 50
+        self.session_ttl_sec = 3600.0
         self.tau_low_by_mode = {"clean": 0.40, "no_img": 0.45, "no_txt": 0.40}
 
         # Per-row modality flags so text-only (PriceRunner) and image-only (Ecommerce) rows score cleanly
@@ -408,8 +415,17 @@ class ProductMatchEngine:
                 f.write(json.dumps(ev, ensure_ascii=False) + "\n")
         return seq_id
 
-    def _load_must_not_link(self) -> set[tuple[str, str]]:
-        pairs: set[tuple[str, str]] = set()
+    def _load_feedback_pairs(self) -> tuple[set[tuple[str, str]], set[tuple[str, str]]]:
+        reject_pairs: set[tuple[str, str]] = set()
+        match_pairs: set[tuple[str, str]] = set()
+        def _apply(qid, cid, dec):
+            pair = (str(qid), str(cid))
+            if dec == "reject":
+                reject_pairs.add(pair)
+                match_pairs.discard(pair)
+            elif dec == "match":
+                match_pairs.add(pair)
+                reject_pairs.discard(pair)
         if self.feedback_path and os.path.isfile(self.feedback_path):
             with open(self.feedback_path, "r", encoding="utf-8") as f:
                 for line in f:
@@ -418,22 +434,20 @@ class ProductMatchEngine:
                         continue
                     try:
                         rec = json.loads(line)
-                        pair = (str(rec["query_id"]), str(rec["candidate_id"]))
-                        if rec.get("decision") == "reject":
-                            pairs.add(pair)
-                        elif rec.get("decision") == "match":
-                            pairs.discard(pair)
+                        _apply(rec["query_id"], rec["candidate_id"], rec.get("decision"))
                     except Exception:
                         continue
         if getattr(self, "state_db_path", None) and os.path.isfile(self.state_db_path):
             with self._db_conn() as conn:
                 for qid, cid, dec in conn.execute("SELECT query_id, candidate_id, decision FROM must_not_link ORDER BY seq_id ASC"):
-                    pair = (str(qid), str(cid))
-                    if dec == "reject":
-                        pairs.add(pair)
-                    elif dec == "match":
-                        pairs.discard(pair)
-        return pairs
+                    _apply(qid, cid, dec)
+        return reject_pairs, match_pairs
+
+    def _load_must_not_link(self) -> set[tuple[str, str]]:
+        return self._load_feedback_pairs()[0]
+
+    def _load_must_link(self) -> set[tuple[str, str]]:
+        return self._load_feedback_pairs()[1]
 
     def record_feedback(self, query_id: str, candidate_id: str, decision: str, reason: str = "") -> dict:
         if decision not in ("match", "reject"):
@@ -467,8 +481,12 @@ class ProductMatchEngine:
         pair = (rec["query_id"], rec["candidate_id"])
         if decision == "reject":
             self.must_not_link.add(pair)
+            if hasattr(self, "must_link"):
+                self.must_link.discard(pair)
         else:
             self.must_not_link.discard(pair)
+            if hasattr(self, "must_link"):
+                self.must_link.add(pair)
         return rec
 
     _SHADOW_SET_KEYS = ("tiers", "variant_tiers", "network_tiers", "model_codes", "brands")
@@ -507,6 +525,8 @@ class ProductMatchEngine:
                 "txt_emb": np.frombuffer(txt_b, dtype=np.float32).copy() if txt_b else None,
                 "has_img": bool(r[10]) and bool(img_b),
                 "has_txt": bool(r[11]) and bool(txt_b),
+                "has_image": bool(r[10]) and bool(img_b),
+                "has_text": bool(r[11]) and bool(txt_b),
                 "ts": float(r[12]),
             })
         return items
@@ -579,38 +599,154 @@ class ProductMatchEngine:
         self._shadow_items = [s for s in self._shadow_items if s["ts"] >= cutoff][-self.shadow_max_items :]
         return len(self._shadow_items) != before
 
-    def ingest_item(self, image: Image.Image | None = None, title: str = "", posting_id: str = "", brand: str = "") -> dict:
-        """Append SKU event to WAL, upsert metadata in SQLite WAL, and swap immutable FAISS snapshot."""
+    def _prune_sessions(self):
+        if not hasattr(self, "_session_shadow"):
+            self._session_shadow = OrderedDict()
+        cutoff = time.time() - getattr(self, "session_ttl_sec", 3600.0)
+        dead = []
+        for sid, items in self._session_shadow.items():
+            kept = [s for s in items if s["ts"] >= cutoff][-getattr(self, "session_max_items", 50) :]
+            if kept:
+                self._session_shadow[sid] = kept
+            else:
+                dead.append(sid)
+        for sid in dead:
+            self._session_shadow.pop(sid, None)
+        max_sess = getattr(self, "session_max_count", 500)
+        while len(self._session_shadow) > max_sess:
+            self._session_shadow.popitem(last=False)
+
+    @staticmethod
+    def _canonical_shadow_key(norm_title: str, phash: str, img_sha256: str) -> str:
+        raw = f"{(norm_title or '').strip().lower()}|{phash or img_sha256 or ''}"
+        return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:24]
+
+    def _find_duplicate_shadow(self, pool: list[dict], canonical_key: str, q_img_emb: np.ndarray | None, q_txt_emb: np.ndarray | None) -> dict | None:
+        for s in pool:
+            if s.get("canonical_key") and s["canonical_key"] == canonical_key:
+                return s
+            if q_txt_emb is not None and s.get("has_image") is False and s.get("txt_emb") is not None:
+                if float(np.dot(q_txt_emb, s["txt_emb"])) >= 0.96:
+                    return s
+            if q_img_emb is not None and s.get("has_image") and s.get("img_emb") is not None:
+                if float(np.dot(q_img_emb, s["img_emb"])) >= 0.96:
+                    return s
+        return None
+
+    def ingest_item(
+        self,
+        image: Image.Image | None = None,
+        title: str = "",
+        posting_id: str = "",
+        brand: str = "",
+        session_id: str = "",
+        promote_global: bool = False,
+        image_sha256: str = "",
+    ) -> dict:
+        """Idempotent Hot Tier ingest: isolated per session by default; promote_global writes to global WAL + SQLite + FAISS snapshot."""
         if image is None and (not title or not title.strip()):
             raise ValueError("Phải cung cấp ít nhất hình ảnh hoặc tiêu đề để nạp SKU mới.")
         self._prune_shadow()
-        has_img = image is not None
+        self._prune_sessions()
         has_txt = bool(title and title.strip())
         norm_title = normalize_search_text(title) if has_txt else ""
-        q_img_emb, q_phash = None, ""
-        if has_img:
+        q_img_emb, q_phash, has_img = None, "", False
+        if image is not None:
             rgb = image.convert("RGB")
             q_phash = str(imagehash.phash(rgb))
             t_img = self.img_tfms(rgb).unsqueeze(0).to(self.device)
-            q_img_emb = self.img_model.extract(t_img).cpu().numpy()[0].astype(np.float32)
+            emb = self.img_model.extract(t_img).cpu().numpy()[0].astype(np.float32)
+            # Only set has_image=True when real image encoding produced a non-zero vector
+            if np.isfinite(emb).all() and float(np.linalg.norm(emb)) > 1e-6:
+                q_img_emb = emb
+                has_img = True
         q_txt_emb = None
         if has_txt:
             enc = self.tokenizer("query: " + norm_title, truncation=True, max_length=64, return_tensors="pt").to(self.device)
             q_txt_emb = self.txt_model.extract(enc["input_ids"], enc["attention_mask"]).cpu().numpy()[0].astype(np.float32)
+        if not has_img and not has_txt:
+            raise ValueError("Không thể mã hóa hình ảnh hoặc tiêu đề hợp lệ.")
+
+        sid = str(session_id or "").strip()[:64]
+        use_global = bool(promote_global or not sid)
+        canon_key = self._canonical_shadow_key(norm_title, q_phash, image_sha256)
+        pool = self._shadow_items if use_global else self._session_shadow.get(sid, [])
+        dup = self._find_duplicate_shadow(pool, canon_key, q_img_emb, q_txt_emb)
+        if dup is not None:
+            dup["ts"] = time.time()
+            return {
+                "posting_id": dup["posting_id"],
+                "source": "shadow",
+                "scope": "global" if use_global else "session",
+                "session_id": sid or None,
+                "canonical_key": dup.get("canonical_key", canon_key),
+                "deduplicated": True,
+                "title": dup["title"],
+                "has_img": bool(dup.get("has_image", dup.get("has_img", False))),
+                "has_image": bool(dup.get("has_image", dup.get("has_img", False))),
+                "has_txt": bool(dup.get("has_text", dup.get("has_txt", False))),
+                "has_text": bool(dup.get("has_text", dup.get("has_txt", False))),
+                "attributes": self._serialize_attrs(dup["attrs"]),
+                "shadow_count": len(self._shadow_items) if use_global else len(pool),
+            }
+
         pid = str(posting_id or "").strip()[:120] or f"shadow_{int(time.time() * 1000)}"
         attrs = parse_attributes_dict(norm_title, explicit_brand=brand or None)
-        attrs_json = json.dumps({k: (sorted(v) if isinstance(v, set) else v) for k, v in attrs.items()}, ensure_ascii=False)
         brand_val = brand.strip() or (", ".join(sorted(attrs.get("brands") or ())) or None)
         title_val = str(title).strip() if has_txt else f"[Image-only SKU {pid}]"
         ts = time.time()
+        entry = {
+            "posting_id": pid,
+            "source": "shadow",
+            "scope": "global" if use_global else "session",
+            "canonical_key": canon_key,
+            "title": title_val,
+            "title_normalized": norm_title,
+            "brand": brand_val,
+            "attrs": attrs,
+            "img_emb": q_img_emb,
+            "txt_emb": q_txt_emb,
+            "phash": q_phash,
+            "has_img": has_img,
+            "has_image": has_img,
+            "has_txt": has_txt,
+            "has_text": has_txt,
+            "ts": ts,
+        }
+        if not use_global:
+            sess_list = [s for s in self._session_shadow.get(sid, []) if s["posting_id"] != pid]
+            sess_list.append(entry)
+            self._session_shadow[sid] = sess_list[-getattr(self, "session_max_items", 50) :]
+            self._session_shadow.move_to_end(sid)
+            self._prune_sessions()
+            return {
+                "posting_id": pid,
+                "source": "shadow",
+                "scope": "session",
+                "session_id": sid,
+                "canonical_key": canon_key,
+                "deduplicated": False,
+                "title": title_val,
+                "has_img": has_img,
+                "has_image": has_img,
+                "has_txt": has_txt,
+                "has_text": has_txt,
+                "attributes": self._serialize_attrs(attrs),
+                "shadow_count": len(self._session_shadow[sid]),
+            }
+
+        attrs_json = json.dumps({k: (sorted(v) if isinstance(v, set) else v) for k, v in attrs.items()}, ensure_ascii=False)
         new_ver = self.shadow_version + 1
         with self._db_conn() as conn:
             seq_id = self._append_wal(conn, "sku_ingest", new_ver, {
                 "posting_id": pid,
+                "canonical_key": canon_key,
                 "title": title_val,
                 "brand": brand_val,
                 "has_img": has_img,
+                "has_image": has_img,
                 "has_txt": has_txt,
+                "has_text": has_txt,
                 "phash": q_phash,
             })
             conn.execute(
@@ -632,22 +768,8 @@ class ProductMatchEngine:
                 ),
             )
             conn.execute("DELETE FROM shadow_skus WHERE ts < ?", (ts - self.shadow_ttl_sec,))
-        entry = {
-            "posting_id": pid,
-            "seq_id": seq_id,
-            "version": new_ver,
-            "source": "shadow",
-            "title": title_val,
-            "title_normalized": norm_title,
-            "brand": brand_val,
-            "attrs": attrs,
-            "img_emb": q_img_emb,
-            "txt_emb": q_txt_emb,
-            "phash": q_phash,
-            "has_img": has_img,
-            "has_txt": has_txt,
-            "ts": ts,
-        }
+        entry["seq_id"] = seq_id
+        entry["version"] = new_ver
         self._shadow_items = [s for s in self._shadow_items if s["posting_id"] != pid]
         self._shadow_items.append(entry)
         self._prune_shadow()
@@ -665,12 +787,17 @@ class ProductMatchEngine:
         return {
             "posting_id": pid,
             "source": "shadow",
+            "scope": "global",
+            "canonical_key": canon_key,
+            "deduplicated": False,
             "seq_id": seq_id,
             "version": new_ver,
             "index_mode": manifest["index_mode"],
             "title": entry["title"],
             "has_img": has_img,
+            "has_image": has_img,
             "has_txt": has_txt,
+            "has_text": has_txt,
             "attributes": self._serialize_attrs(attrs),
             "shadow_count": len(self._shadow_items),
         }
@@ -685,22 +812,44 @@ class ProductMatchEngine:
         tau_high: float,
         tau_low: float,
         ident_ok: bool,
+        mode: str = "clean",
+        session_id: str = "",
     ) -> list[dict]:
         self._prune_shadow()
+        self._prune_sessions()
+        sid = str(session_id or "").strip()[:64]
+        sess_items = self._session_shadow.get(sid, []) if sid else []
+        combined = {s["posting_id"]: s for s in self._shadow_items}
+        for s in sess_items:
+            combined[s["posting_id"]] = s
         hits = []
-        for s in self._shadow_items:
-            pair_img = (q_img_emb is not None) and s["has_img"]
-            pair_txt = (q_txt_emb is not None) and s["has_txt"]
+        for s in combined.values():
+            s_has_img = bool(s.get("has_image", s.get("has_img", False))) and s.get("img_emb") is not None
+            s_has_txt = bool(s.get("has_text", s.get("has_txt", False))) and s.get("txt_emb") is not None
+            # Hard modality gate: never compute image score for text-only shadow items in no_txt mode
+            if mode == "no_txt" and not s_has_img:
+                continue
+            if mode == "no_img" and not s_has_txt:
+                continue
+            pair_img = (q_img_emb is not None) and s_has_img
+            pair_txt = (q_txt_emb is not None) and s_has_txt
             if not pair_img and not pair_txt:
                 continue
             s_img = float(np.dot(q_img_emb[0], s["img_emb"])) if pair_img else None
             s_txt = float(np.dot(q_txt_emb[0], s["txt_emb"])) if pair_txt else None
+            # Retrieval gate: drop weak shadow items before ranking/display
+            if mode == "no_img" and (s_txt is None or s_txt < 0.50):
+                continue
+            if mode == "no_txt" and (s_img is None or s_img < 0.70):
+                continue
+            if mode == "clean" and not ((s_img is not None and s_img >= 0.65) or (s_txt is not None and s_txt >= 0.50)):
+                continue
+            exact_phash = bool(pair_img and q_phash and s.get("phash") and self._hamming_hex(q_phash, s["phash"]) <= 2)
             if pair_img and pair_txt:
                 prob = max(0.0, min(1.0, 0.5 * s_img + 0.5 * s_txt))
             else:
                 prob = max(0.0, min(1.0, s_img if pair_img else s_txt))
-            # Exact pHash match boosts image-only shadow lookup cleanly
-            if pair_img and q_phash and s["phash"] and self._hamming_hex(q_phash, s["phash"]) <= 2:
+            if exact_phash:
                 prob = max(prob, 0.96)
             guard = evaluate_pair_decision(
                 q_attrs, s["attrs"], float(prob),
@@ -708,10 +857,23 @@ class ProductMatchEngine:
                 must_not_link=(qid_clean, s["posting_id"]) in self.must_not_link,
                 identity_ok=True if pair_img else ident_ok,
             )
+            # Without full GBDT/graph context, SHADOW cannot auto-match unless ultra-strict image/pHash or approved feedback
+            strict_match = bool(exact_phash or (s_has_img and s_img is not None and s_img >= 0.95))
+            if guard["decision"] == "MATCH" and not strict_match:
+                guard["decision"] = "NEEDS_REVIEW"
+                if "SHADOW_CAP_REVIEW" not in guard["reason_codes"]:
+                    guard["reason_codes"].append("SHADOW_CAP_REVIEW")
+            if (qid_clean, s["posting_id"]) in getattr(self, "must_link", ()):
+                guard["decision"] = "MATCH"
+                if "APPROVED_FEEDBACK" not in guard["reason_codes"]:
+                    guard["reason_codes"].append("APPROVED_FEEDBACK")
             hits.append({
                 "posting_id": s["posting_id"],
                 "source": "shadow",
+                "scope": s.get("scope", "global"),
                 "is_shadow": True,
+                "has_image": s_has_img,
+                "has_text": s_has_txt,
                 "category": None,
                 "brand": s["brand"],
                 "title": s["title"],
@@ -744,6 +906,7 @@ class ProductMatchEngine:
         tau: float | None = None,
         query_id: str = "",
         debug: bool = False,
+        session_id: str = "",
     ):
         if image is None and (not title or not title.strip()):
             raise ValueError("Phải cung cấp ít nhất hình ảnh hoặc tiêu đề sản phẩm.")
@@ -1039,6 +1202,10 @@ class ProductMatchEngine:
                 must_not_link=(qid_clean, cand_id) in self.must_not_link,
                 identity_ok=pair_ident_ok,
             )
+            if (qid_clean, cand_id) in getattr(self, "must_link", ()):
+                guard["decision"] = "MATCH"
+                if "APPROVED_FEEDBACK" not in guard["reason_codes"]:
+                    guard["reason_codes"].append("APPROVED_FEEDBACK")
             raw_grp = g_row["label_group"] if "label_group" in g_row else None
             grp_val = None if (raw_grp is None or pd.isna(raw_grp)) else (int(raw_grp) if isinstance(raw_grp, (int, np.integer, float)) else str(raw_grp))
             brand_disp = (
@@ -1071,9 +1238,13 @@ class ProductMatchEngine:
                 rejected.append(item)
             all_scored.append(item)
 
-        # Merge Session Hot Tier / Shadow Index hits (new SKUs ingested without rebuilding FAISS)
-        if getattr(self, "_shadow_items", None):
-            shadow_hits = self._search_shadow(q_img_emb, q_txt_emb, q_phash, q_attrs, qid_clean, tau_high_global, tau_low_global, ident_global_ok)
+        # Merge Session Hot Tier + Global Shadow Index hits (isolated per session)
+        if getattr(self, "_shadow_items", None) or (session_id and getattr(self, "_session_shadow", None)):
+            shadow_hits = self._search_shadow(
+                q_img_emb, q_txt_emb, q_phash, q_attrs, qid_clean,
+                tau_high_global, tau_low_global, ident_global_ok,
+                mode=mode, session_id=session_id,
+            )
             trace["shadow_cands"] = len(shadow_hits)
             for item in shadow_hits:
                 all_scored.append(item)
