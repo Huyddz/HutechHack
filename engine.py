@@ -92,8 +92,8 @@ class ProductMatchEngine:
             self.cfg = json.load(f)
 
         self.gallery_df = pd.read_parquet(f"{art_dir}/gallery.parquet")
-        self.gallery_img_emb = np.load(f"{art_dir}/gallery_img_emb.npy")
-        self.gallery_txt_emb = np.load(f"{art_dir}/gallery_txt_emb.npy")
+        self.gallery_img_emb = np.load(f"{art_dir}/gallery_img_emb.npy", mmap_mode="r")
+        self.gallery_txt_emb = np.load(f"{art_dir}/gallery_txt_emb.npy", mmap_mode="r")
         w_path = f"{art_dir}/gallery_tfidf_word.npz"
         c_path = f"{art_dir}/gallery_tfidf_char.npz"
         self.has_separate_tfidf = os.path.exists(w_path) and os.path.exists(c_path)
