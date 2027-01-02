@@ -1,2 +1,5 @@
 # Auto detect text files and perform LF normalization
 * text=auto
+
+# Keep LightGBM text models strictly LF (Windows CRLF crashes LightGBM C++ model_file parser)
+models/**/*.txt text eol=lf

@@ -110,14 +110,16 @@ def correlation_cluster_post_process(
     conflict_penalty: float = 0.10,
     max_cluster_size: int = 50,
     missing_reverse: float = 0.0,
+    block_hard_conflicts: bool = False,
 ) -> dict:
     """Conflict-Aware Average-Linkage HAC / Correlation Clustering preventing snowballing and false conflict cuts."""
-    edges, _ = _build_sym_edges(directed_preds, conflict_pairs, missing_reverse=missing_reverse)
+    edges, canon_conflicts = _build_sym_edges(directed_preds, conflict_pairs, missing_reverse=missing_reverse)
     return _correlation_cluster_from_edges(
         edges, all_pids,
         tau_edge=tau_edge, tau_merge=tau_merge,
         tau_iso_pair=tau_iso_pair, tau_iso_attach=tau_iso_attach,
         conflict_penalty=conflict_penalty, max_cluster_size=max_cluster_size,
+        canon_conflicts=canon_conflicts if block_hard_conflicts else None,
     )
 
 
@@ -130,11 +132,22 @@ def _correlation_cluster_from_edges(
     tau_iso_attach: float = 0.40,
     conflict_penalty: float = 0.10,
     max_cluster_size: int = 50,
+    canon_conflicts: set[tuple] | None = None,
 ) -> dict:
     p_map: dict[tuple, float] = {}
     cand_edges: list[tuple[float, object, object]] = []
     adj: dict = defaultdict(list)
     min_keep = min(tau_edge, tau_iso_pair, tau_iso_attach)
+    hard_c = canon_conflicts or set()
+
+    def _has_cross_conflict(ma: list, mb: list) -> bool:
+        if not hard_c:
+            return False
+        for x in ma:
+            for y in mb:
+                if _canon(x, y) in hard_c:
+                    return True
+        return False
 
     for a, b, p, is_hc in edges:
         pe = max(0.0, p - (conflict_penalty if is_hc else 0.0))
@@ -143,7 +156,7 @@ def _correlation_cluster_from_edges(
         if pe >= min_keep * 0.8:
             adj[a].append((b, pe))
             adj[b].append((a, pe))
-        if pe >= tau_edge:
+        if pe >= tau_edge and not (hard_c and _canon(a, b) in hard_c):
             cand_edges.append((pe, a, b))
     cand_edges.sort(key=lambda x: -x[0])
 
@@ -164,6 +177,8 @@ def _correlation_cluster_from_edges(
         la, lb = len(ma), len(mb)
         if la + lb > max_cluster_size:
             continue
+        if _has_cross_conflict(ma, mb):
+            continue
         if la >= 2 and lb >= 2:
             cross_sum = sum(p_map.get(_canon(x, y), 0.0) for x in ma for y in mb)
             if (cross_sum / (la * lb)) < tau_merge:
@@ -182,7 +197,7 @@ def _correlation_cluster_from_edges(
     iso_pairs = []
     for a, b, p, is_hc in edges:
         pe = max(0.0, p - (conflict_penalty if is_hc else 0.0))
-        if pe >= tau_iso_pair:
+        if pe >= tau_iso_pair and not (hard_c and _canon(a, b) in hard_c):
             ra, rb = find(a), find(b)
             if ra != rb and len(members[ra]) == 1 and len(members[rb]) == 1:
                 iso_pairs.append((pe, a, b))
@@ -197,12 +212,15 @@ def _correlation_cluster_from_edges(
     for u in all_pids:
         ru = find(u)
         if len(members[ru]) == 1 and adj[u]:
-            v, pe = max(adj[u], key=lambda x: x[1])
-            rv = find(v)
-            if pe >= tau_iso_attach and rv != ru and len(members[rv]) + 1 <= max_cluster_size:
-                parent[ru] = rv
-                members[rv].append(u)
-                del members[ru]
+            for v, pe in sorted(adj[u], key=lambda x: -x[1]):
+                if pe < tau_iso_attach:
+                    break
+                rv = find(v)
+                if rv != ru and len(members[rv]) + 1 <= max_cluster_size and not _has_cross_conflict([u], members[rv]):
+                    parent[ru] = rv
+                    members[rv].append(u)
+                    del members[ru]
+                    break
 
     pred_groups = {}
     for comp in members.values():

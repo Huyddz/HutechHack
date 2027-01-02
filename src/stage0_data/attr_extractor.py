@@ -9,7 +9,7 @@ PARSER_SCHEMA_VERSION = "2.0"
 UNIT_CONVERSION: dict[str, dict[str, float]] = {
     "storage": {"tb": 1024.0, "gb": 1.0, "mb": 1.0 / 1024.0},
     "weight": {"kg": 1000.0, "gram": 1.0, "gr": 1.0, "g": 1.0, "mg": 0.001},
-    "volume": {"liter": 1000.0, "ltr": 1000.0, "l": 1000.0, "ml": 1.0},
+    "volume": {"liter": 1000.0, "litre": 1000.0, "ltr": 1000.0, "lit": 1000.0, "l": 1000.0, "ml": 1.0},
     "length": {"cm": 1.0, "mm": 0.1, "inch": 2.54, "inci": 2.54},
     "pack": {
         "pcs": 1.0,
@@ -66,7 +66,8 @@ PRODUCT_TYPE_PATTERNS: tuple[tuple[str, re.Pattern], ...] = (
     ("screen_protector", re.compile(r"\b(?:screen\s+guard|screen\s+protector|tempered\s+glass|anti\s+gores|kinh\s+cuong\s+luc|mieng\s+dan\s+man\s+hinh|hydrogel)\b", re.I)),
     ("accessory_case", re.compile(r"\b(?:phone\s+case|case|casing|cover|flip\s+cover|softcase|hardcase|op\s+lung|bao\s+da|silicone\s+sleeve|bumper)\b", re.I)),
     ("accessory_holder", re.compile(r"\b(?:holder|bracket|mount|stand|tripod|gimbal|selfie\s+stick|tongsis|gia\s+do)\b", re.I)),
-    ("accessory_cable", re.compile(r"\b(?:charger|charging|adapter|adaptor|cable|kabel|cap\s+sac|cu\s+sac|usb\s+hub|dongle)\b", re.I)),
+    ("accessory_cable", re.compile(r"\b(?:charging\s+cable|data\s+cable|usb\s+cable|cable|kabel|cap\s+sac|cord|usb\s+hub|dongle)\b", re.I)),
+    ("accessory_charger", re.compile(r"\b(?:charger|charging\s+(?:brick|block|adapter|dock)|power\s+adapter|adapter|adaptor|cu\s+sac|coc\s+sac)\b", re.I)),
     ("powerbank", re.compile(r"\b(?:powerbank|sac\s+du\s+phong)\b", re.I)),
     ("watch", re.compile(r"\b(?:smartwatch|smartband|jam\s+tangan|wristwatch|dong\s+ho|fitness\s+tracker|mi\s+band|watch)\b", re.I)),
     ("audio", re.compile(r"\b(?:earbuds|earphone|headphone|headset|tws|speaker|microphone|mic\s+jepit|soundbar|tai\s+nghe|loa)\b", re.I)),
@@ -149,7 +150,7 @@ _BRAND_PATTERNS: list[tuple[str, re.Pattern]] = [
     (canon, re.compile(rf"\b(?:{'|'.join(re.escape(a) for a in aliases)})\b", re.I))
     for canon, aliases in BRAND_ALIASES.items()
 ]
-_ACCESSORY_TYPES = {"lens_protector", "watch_strap", "screen_protector", "accessory_case", "accessory_holder", "accessory_cable"}
+_ACCESSORY_TYPES = {"lens_protector", "watch_strap", "screen_protector", "accessory_case", "accessory_holder", "accessory_cable", "accessory_charger"}
 _COMPAT_SPLIT_RE = re.compile(r"\b(?:for|compatible\s+with|fits|untuk|buat|danh\s+cho|cho)\b", re.I)
 
 _ALL_UNITS = sorted(
@@ -159,7 +160,7 @@ _ALL_UNITS = sorted(
 )
 _UNIT_TOKEN_RE = re.compile(rf"^\d+(?:\.\d+)?(?:{'|'.join(_ALL_UNITS)})$")
 _SPLIT_UNIT_RE = re.compile(
-    r"(?<![a-z0-9])(\d+(?:,\d{3})*(?:\.\d+)?)(tb|gb|mb|kg|gram|gr|g|mg|liter|ltr|ml|l|pcs|pc|pack|pak|isi|box|sachet|biji|buah|cm|mm|inch|inci|mah|ah|ct)\b"
+    r"(?<![a-z0-9])(\d+(?:,\d{3})*(?:\.\d+)?)(tb|gb|mb|kg|gram|gr|g|mg|liter|litre|ltr|lit|ml|l|pcs|pc|pack|pak|isi|box|sachet|biji|buah|cm|mm|inch|inci|mah|ah|ct)\b"
 )
 _ATTR_PATTERNS = {
     name: re.compile(
@@ -170,7 +171,7 @@ _ATTR_PATTERNS = {
 _ISI_PREFIX_RE = re.compile(r"\b(?:isi|pack\s+of|set\s+of)\s*(\d+)\b")
 _PACK_MULT_COUNT_RE = re.compile(r"\b(\d+)\s*[x×]\s*(\d+)\s*(?:ct|count|wipes?|pcs?|pack|sheet|sheets)\b")
 _PACK_MULT_WEIGHT_RE = re.compile(r"\b(\d+)\s*[x×]\s*(\d+(?:\.\d+)?)\s*(kg|gram|gr|g|mg)\b")
-_PACK_MULT_VOL_RE = re.compile(r"\b(\d+)\s*[x×]\s*(\d+(?:\.\d+)?)\s*(liter|ltr|l|ml)\b")
+_PACK_MULT_VOL_RE = re.compile(r"\b(\d+)\s*[x×]\s*(\d+(?:\.\d+)?)\s*(liter|litre|ltr|lit|l|ml)\b")
 _PACK_COUNT_RE = re.compile(r"(?:\b(?:pack\s+of|set\s+of|case\s+of)\s*(\d+)\b|\b(\d+)\s*[- ]?pack\b)")
 _UNITS_PER_PACK_RE = re.compile(r"(?:\b(\d+)\s*(?:ct|count|wipes?|sheets?)\b|\bisi\s*(\d+)\b)")
 _BATTERY_RE = re.compile(r"\b(\d+(?:,\d{3})*(?:\.\d+)?)\s*(mah|ah)\b")
@@ -223,7 +224,7 @@ def clean_bytes_literal(text: str) -> str:
 
 
 _NORM_UNIT_MASS_RE = re.compile(r"\b(\d+(?:[.,]\d+)?)\s*(kg|kilograms?|gr|grams?|g)\b", re.I)
-_NORM_UNIT_VOL_RE = re.compile(r"\b(\d+(?:[.,]\d+)?)\s*(l|liters?|litres?|ml)\b", re.I)
+_NORM_UNIT_VOL_RE = re.compile(r"\b(\d+(?:[.,]\d+)?)\s*(l|liters?|litres?|l[ií]t|ltr|ml)\b", re.I)
 _NORM_UNIT_COMPACT_RE = re.compile(r"\b(\d+(?:[.,]\d+)?)\s*(tb|gb|mb|mah|ah)\b", re.I)
 
 
@@ -350,14 +351,14 @@ def build_unit_query_variants(text: str) -> list[str]:
         if unit in ("g", "gr", "gram") and val >= 100 and val % 100 == 0:
             kg = val / 1000.0
             return f"{int(kg)}kg" if kg.is_integer() else f"{kg:g}kg"
-        if unit in ("l", "liter", "ltr") and val < 10:
+        if unit in ("l", "liter", "litre", "ltr", "lit") and val < 10:
             return f"{int(round(val * 1000))}ml"
         if unit == "ml" and val >= 100 and val % 100 == 0:
             lv = val / 1000.0
             return f"{int(lv)}l" if lv.is_integer() else f"{lv:g}l"
         return m.group(0)
 
-    swapped = re.sub(r"(?<![a-z0-9])(\d+(?:\.\d+)?)\s*(kg|gram|gr|g|liter|ltr|ml|l)\b", _swap, low)
+    swapped = re.sub(r"(?<![a-z0-9])(\d+(?:\.\d+)?)\s*(kg|gram|gr|g|liter|litre|ltr|lit|ml|l)\b", _swap, low)
     if swapped != low:
         variants.append(swapped)
     return variants
@@ -643,12 +644,6 @@ def evaluate_pair_decision(
     if phi_pack == 0 and phi_units == 0 and not (au.get("pack_count_all") or av.get("pack_count_all") or au.get("units_per_pack_all") or av.get("units_per_pack_all")):
         phi_pack = compare_num_sets(au.get("pack_all"), av.get("pack_all"), tol=0.0)
 
-    # Variant tier conflict (Pro vs Pro Max); network conflict ONLY 4G vs 5G (never 4G vs missing)
-    vu, vv = set(au.get("variant_tiers") or ()), set(av.get("variant_tiers") or ())
-    phi_variant = 0 if (not vu or not vv) else (1 if vu == vv else -1)
-    nu, nv = set(au.get("network_tiers") or ()), set(av.get("network_tiers") or ())
-    phi_network = 0 if (not nu or not nv) else (1 if (nu & nv) else -1)
-
     cu, cv = set(au.get("model_codes") or ()), set(av.get("model_codes") or ())
     if not cu or not cv:
         phi_model = 0
@@ -656,6 +651,26 @@ def evaluate_pair_decision(
         phi_model = 1
     else:
         phi_model = -1 if has_near_miss_code(cu, cv) else -1
+
+    # Variant tier conflict:
+    # - Both sides have variant_tiers -> compare sets (Pro vs Pro Max -> -1)
+    # - Base vs Tiered on the SAME host device model (e.g. iPhone 15 vs iPhone 15 Pro, Galaxy S23 vs Galaxy S23 Ultra) -> -1
+    # - Network generation (4G/5G) stays strictly in network_tiers so "64GB" vs "4G 64GB" remains UNKNOWN (0)
+    vu, vv = set(au.get("variant_tiers") or ()), set(av.get("variant_tiers") or ())
+    _HOST_DEVICE_TYPES = {"phone", "tablet", "laptop", "watch"}
+    same_host_device = (
+        phi_model == 1
+        and (au.get("product_type") in _HOST_DEVICE_TYPES or av.get("product_type") in _HOST_DEVICE_TYPES)
+        and phi_type != -1
+    )
+    if vu and vv:
+        phi_variant = 1 if vu == vv else -1
+    elif (vu or vv) and same_host_device:
+        phi_variant = -1
+    else:
+        phi_variant = 0
+    nu, nv = set(au.get("network_tiers") or ()), set(av.get("network_tiers") or ())
+    phi_network = 0 if (not nu or not nv) else (1 if (nu & nv) else -1)
 
     reasons: list[str] = []
     if must_not_link:

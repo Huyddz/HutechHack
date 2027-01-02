@@ -197,8 +197,10 @@ def predict_dataset(
 
     directed_preds, conflicts = {}, _load_feedback_must_not_link()
     if rows:
+        from engine import load_lgb_booster
+
         feat_df = pd.DataFrame(rows)[cfg["feature_cols"]]
-        reranker = lgb.Booster(model_file=f"{art_dir}/lgb_reranker_best.txt")
+        reranker = load_lgb_booster(f"{art_dir}/lgb_reranker_best.txt")
         probs = np.asarray(reranker.predict(feat_df))
         cb_path = f"{art_dir}/cb_reranker_best.cbm"
         if os.path.exists(cb_path):

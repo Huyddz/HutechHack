@@ -177,3 +177,32 @@ def test_R21_three_modalities_and_schema_version():
     assert is_identity_sufficient(extract_attributes("watch"), has_img=True, has_txt=True)
     # Text-only short generic is NOT identity-sufficient
     assert not is_identity_sufficient(extract_attributes("watch"), has_img=False, has_txt=True)
+
+
+def test_R22_base_vs_pro_and_charger_vs_cable_and_vi_lit():
+    # Base vs Pro on the same host phone model must NOT auto-match
+    _, _, d_pro = _decide("Apple iPhone 15 128GB Black", "Apple iPhone 15 Pro 128GB Black", prob=0.95)
+    assert d_pro["decision"] != "MATCH" and "VARIANT_CONFLICT" in d_pro["reason_codes"]
+
+    # Charger vs Cable must be separated into distinct accessory product types
+    assert extract_product_type("Anker USB-C Charger 65W GaN") == "accessory_charger"
+    assert extract_product_type("Anker USB-C Cable 65W 2m") == "accessory_cable"
+    _, _, d_cc = _decide("Anker USB-C Charger 65W GaN", "Anker USB-C Cable 65W 2m", prob=0.92)
+    assert d_cc["decision"] != "MATCH" and "TYPE_CONFLICT" in d_cc["reason_codes"]
+
+    # Vietnamese volume unit "Lít" with decimal comma normalizes to ml
+    au = extract_attributes("Sữa tươi Vinamilk 1,5 Lít")
+    av = extract_attributes("Sữa tươi Vinamilk 1500ml")
+    assert au["volume_all"] == [1500.0] and av["volume_all"] == [1500.0]
+
+
+def test_R23_correlation_cluster_blocks_hard_conflict_bridge():
+    from src.stage4_graph.post_process import correlation_cluster_post_process
+
+    preds = {("A", "B"): 0.95, ("B", "A"): 0.95, ("B", "C"): 0.95, ("C", "B"): 0.95, ("A", "C"): 0.85, ("C", "A"): 0.85}
+    # Strict cannot-link mode prevents snowball bridging across A-C conflict
+    groups_strict = correlation_cluster_post_process(
+        preds, {("A", "C")}, ["A", "B", "C"], tau_edge=0.75, tau_merge=0.45,
+        conflict_penalty=0.12, block_hard_conflicts=True,
+    )
+    assert "C" not in groups_strict["A"]

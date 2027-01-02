@@ -21,7 +21,7 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from engine import ProductMatchEngine
+from engine import ProductMatchEngine, load_lgb_booster
 from src.stage0_data.attr_extractor import extract_attributes_df, normalize_search_text
 from src.stage2_retrieval.candidate_gen import build_multimodal_embeddings
 from src.stage3_rerank.feat_eng import FEAT_COLS, build_features_df
@@ -54,7 +54,7 @@ def _eval_v3_opt_on_fold4_extra() -> dict:
     vecs = joblib.load(opt_dir / "tfidf_vectorizers.joblib")
     models = []
     for entry in cfg["stage3_models"]:
-        models.append(("lgb", lgb.Booster(model_file=str(opt_dir / entry["lgb"]))))
+        models.append(("lgb", load_lgb_booster(opt_dir / entry["lgb"])))
         cb = CatBoostClassifier()
         cb.load_model(str(opt_dir / entry["cat"]))
         models.append(("cat", cb))

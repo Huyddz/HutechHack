@@ -37,10 +37,56 @@ from src.stage2_retrieval.candidate_gen import MultiIndexHash64
 _BYTE_POPCOUNT = np.array([bin(i).count("1") for i in range(256)], dtype=np.uint8)
 
 
+def load_lgb_booster(path: str | os.PathLike) -> lgb.Booster:
+    """Load LightGBM text model safely across OSes (normalizes Windows CRLF to LF)."""
+    p = str(path)
+    with open(p, "rb") as f:
+        raw = f.read()
+    if b"\r\n" in raw:
+        return lgb.Booster(model_str=raw.replace(b"\r\n", b"\n").decode("utf-8"))
+    return lgb.Booster(model_file=p)
+
+
 class ProductMatchEngine:
+    @classmethod
+    def create_lightweight(cls, art_dir: str = "models/productmatch_deploy_v3") -> "ProductMatchEngine":
+        """Create a headless engine instance when large binary artifacts (.npy/.pt) are not present."""
+        inst = cls.__new__(cls)
+        inst.art_dir = art_dir
+        inst.device = "cpu"
+        inst.artifacts_loaded = False
+        cfg_path = os.path.join(art_dir, "system_config.json")
+        if os.path.isfile(cfg_path):
+            with open(cfg_path, "r", encoding="utf-8") as f:
+                inst.cfg = json.load(f)
+        else:
+            inst.cfg = {"img_model_name": "google/siglip2-base-patch16-224", "txt_model_name": "intfloat/multilingual-e5-base", "emb_dim": 512, "img_size": 224}
+        inst.gallery_df = pd.DataFrame(columns=["posting_id", "title", "image", "source", "has_img", "has_txt"])
+        inst.feedback_path = os.environ.get("PRODUCTMATCH_FEEDBACK_FILE", "data/processed/feedback.jsonl")
+        inst.shadow_path = os.environ.get("PRODUCTMATCH_SHADOW_FILE", "data/processed/shadow_index.jsonl")
+        inst.state_db_path = None
+        inst.snapshot_dir = os.environ.get("PRODUCTMATCH_SNAPSHOT_DIR", "data/processed/shadow_snapshots")
+        inst.shadow_ttl_sec = 86400.0
+        inst.shadow_max_items = 500
+        inst.shadow_version = 0
+        inst.last_seq_id = 0
+        inst.must_not_link = set()
+        inst.must_link = set()
+        inst._shadow_items = []
+        inst._session_shadow = OrderedDict()
+        inst.session_max_count = 500
+        inst.session_max_items = 50
+        inst.session_ttl_sec = 3600.0
+        inst.tau_low_by_mode = {"clean": 0.40, "no_img": 0.45, "no_txt": 0.40}
+        inst.cb_reranker = None
+        inst.opt_models, inst.opt_cfg, inst.opt_tfidf = [], None, None
+        inst.v6_models, inst.v6_cfg, inst.v6_tfidf = [], None, None
+        return inst
+
     def __init__(self, art_dir: str = "models/productmatch_deploy_v3"):
         self.art_dir = art_dir
         self.device = "cuda" if torch.cuda.is_available() else "cpu"
+        self.artifacts_loaded = True
 
         with open(f"{art_dir}/system_config.json", "r", encoding="utf-8") as f:
             self.cfg = json.load(f)
@@ -186,7 +232,7 @@ class ProductMatchEngine:
         self.txt_model.eval()
 
         self.tfidf_vecs = joblib.load(f"{art_dir}/tfidf_vectorizers.joblib")
-        self.reranker = lgb.Booster(model_file=f"{art_dir}/lgb_reranker_best.txt")
+        self.reranker = load_lgb_booster(f"{art_dir}/lgb_reranker_best.txt")
         self.cb_reranker = None
         cb_path = f"{art_dir}/cb_reranker_best.cbm"
         if os.path.exists(cb_path):
@@ -230,12 +276,20 @@ class ProductMatchEngine:
             loaded = []
             for entry in opt_cfg.get("stage3_models", []):
                 if "lgb" in entry and os.path.isfile(os.path.join(opt_dir, entry["lgb"])):
-                    loaded.append(("lgb", lgb.Booster(model_file=os.path.join(opt_dir, entry["lgb"]))))
+                    loaded.append(("lgb", load_lgb_booster(os.path.join(opt_dir, entry["lgb"]))))
                 if "cat" in entry and os.path.isfile(os.path.join(opt_dir, entry["cat"])):
                     from catboost import CatBoostClassifier
                     cb_m = CatBoostClassifier()
                     cb_m.load_model(os.path.join(opt_dir, entry["cat"]))
                     loaded.append(("cat", cb_m))
+                if "xgb" in entry and os.path.isfile(os.path.join(opt_dir, entry["xgb"])):
+                    try:
+                        import xgboost as xgb
+                        xb_m = xgb.Booster()
+                        xb_m.load_model(os.path.join(opt_dir, entry["xgb"]))
+                        loaded.append(("xgb", xb_m))
+                    except ImportError:
+                        pass
             if not loaded:
                 return [], None, None
             tf_p = os.path.join(opt_dir, "tfidf_vectorizers.joblib")
@@ -328,8 +382,17 @@ class ProductMatchEngine:
 
         X_arr = X.to_numpy(dtype=np.float32)
         logits = np.zeros(len(X_arr), dtype=np.float64)
+        xgb_dm = None
         for kind, m in models:
-            p = np.asarray(m.predict(X_arr) if kind == "lgb" else m.predict_proba(X_arr)[:, 1], dtype=np.float64)
+            if kind == "lgb":
+                p = np.asarray(m.predict(X_arr), dtype=np.float64)
+            elif kind == "xgb":
+                if xgb_dm is None:
+                    import xgboost as xgb
+                    xgb_dm = xgb.DMatrix(X_arr)
+                p = np.asarray(m.predict(xgb_dm), dtype=np.float64)
+            else:
+                p = np.asarray(m.predict_proba(X_arr)[:, 1], dtype=np.float64)
             p = np.clip(p, 1e-6, 1.0 - 1e-6)
             logits += np.log(p / (1.0 - p))
         logits /= len(models)
@@ -574,9 +637,21 @@ class ProductMatchEngine:
         link_tmp = os.path.join(snap_root, ".current.tmp")
         link_cur = os.path.join(snap_root, "current")
         if os.path.lexists(link_tmp):
-            os.unlink(link_tmp)
-        os.symlink(f"v{version}", link_tmp)
-        os.replace(link_tmp, link_cur)
+            try:
+                os.unlink(link_tmp)
+            except PermissionError:
+                os.rmdir(link_tmp)
+        os.symlink(f"v{version}", link_tmp, target_is_directory=True)
+        try:
+            os.replace(link_tmp, link_cur)
+        except PermissionError:
+            # Windows denies os.replace() onto an existing directory symlink (WinError 5).
+            if os.path.lexists(link_cur):
+                try:
+                    os.unlink(link_cur)
+                except PermissionError:
+                    os.rmdir(link_cur)
+            os.replace(link_tmp, link_cur)
 
         man_tmp = os.path.join(snap_root, ".manifest.tmp")
         with open(man_tmp, "w", encoding="utf-8") as f:

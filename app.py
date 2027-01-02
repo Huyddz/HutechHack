@@ -203,7 +203,14 @@ def _ensure_cloud_artifacts(art_dir: str):
 
 
 _ensure_cloud_artifacts(ART_DIR)
-engine = ProductMatchEngine(art_dir=ART_DIR)
+_REQUIRED_ARTIFACTS_OK = all(
+    os.path.isfile(os.path.join(ART_DIR, fn))
+    for fn in ("gallery_img_emb.npy", "gallery_txt_emb.npy", "img_model_fold0.pt", "txt_model_fold0.pt")
+)
+if _REQUIRED_ARTIFACTS_OK:
+    engine = ProductMatchEngine(art_dir=ART_DIR)
+else:
+    engine = ProductMatchEngine.create_lightweight(art_dir=ART_DIR)
 _PUBLIC_DATASETS, _TOTAL_IMAGES = _compute_public_dataset_summary()
 
 
@@ -435,6 +442,11 @@ async def search_product(
     file: Optional[UploadFile] = File(None),
 ):
     _check_rate_limit(request, "search", max_requests=60, window_sec=60.0)
+    if not getattr(engine, "artifacts_loaded", True):
+        raise HTTPException(
+            status_code=503,
+            detail="Gallery embeddings / model weights are not loaded on this host. Set PRODUCTMATCH_ART_DIR or PRODUCTMATCH_BUNDLE_URL.",
+        )
     img = None
     if not disable_image:
         if file is not None and file.filename:

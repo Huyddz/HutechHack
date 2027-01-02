@@ -288,3 +288,27 @@ def test_shadow_hardening_dedup_isolation_and_units(tmp_path: Path):
     assert app_mod._is_valid_image_magic(b"\xff\xd8\xff\xe0abc") is True
     assert app_mod._is_valid_image_magic(b"\x89PNG\r\n\x1a\nabc") is True
     assert app_mod._is_valid_image_magic(b"NOT_AN_IMAGE_PAYLOAD") is False
+
+
+def test_windows_lgb_crlf_safe_loader_and_v6_xgb_bundle(tmp_path: Path):
+    pytest.importorskip("torch")
+    from engine import ProductMatchEngine, load_lgb_booster
+
+    src_model = Path("models/productmatch_v6_identity_84k/stage3_v6_fold0_lgb.txt")
+    if src_model.is_file():
+        crlf_copy = tmp_path / "crlf_model.txt"
+        raw = src_model.read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
+        crlf_copy.write_bytes(raw)
+        booster = load_lgb_booster(crlf_copy)
+        assert booster.num_feature() == 96
+
+        stub = ProductMatchEngine.create_lightweight("models/productmatch_deploy_v3")
+        stub.tfidf_vecs = None
+        loaded, cfg, _ = stub._load_opt_bundle("models/productmatch_v6_identity_84k")
+        kinds = {k for k, _ in loaded}
+        assert cfg is not None and "lgb" in kinds and "cat" in kinds
+        try:
+            import xgboost  # noqa: F401
+            assert "xgb" in kinds
+        except ImportError:
+            pass

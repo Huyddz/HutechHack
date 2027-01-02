@@ -4,12 +4,18 @@ Uses real 512-d vectors from models/productmatch_deploy_v3 when present (synthet
 For 5M scale on 16 GB RAM hosts, builds IVFPQ incrementally in chunks without holding 10 GB of raw float32.
 """
 import argparse
+import ctypes
 import gc
 import json
-import resource
+import os
 import sys
 import time
 from pathlib import Path
+
+try:
+    import resource
+except ImportError:  # Windows has no POSIX resource module
+    resource = None
 
 import faiss
 import numpy as np
@@ -22,8 +28,34 @@ from src.stage2_retrieval.candidate_gen import _BYTE_POPCOUNT, MultiIndexHash64,
 
 
 def _rss_mb() -> float:
-    val = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
-    return val / (1024 * 1024) if sys.platform == "darwin" else val / 1024.0
+    if resource is not None:
+        val = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+        return val / (1024 * 1024) if sys.platform == "darwin" else val / 1024.0
+    if os.name == "nt":
+        class _PROCESS_MEMORY_COUNTERS(ctypes.Structure):
+            _fields_ = [
+                ("cb", ctypes.c_ulong),
+                ("PageFaultCount", ctypes.c_ulong),
+                ("PeakWorkingSetSize", ctypes.c_size_t),
+                ("WorkingSetSize", ctypes.c_size_t),
+                ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
+                ("QuotaPagedPoolUsage", ctypes.c_size_t),
+                ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
+                ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
+                ("PagefileUsage", ctypes.c_size_t),
+                ("PeakPagefileUsage", ctypes.c_size_t),
+            ]
+        pmc = _PROCESS_MEMORY_COUNTERS()
+        pmc.cb = ctypes.sizeof(pmc)
+        k32 = ctypes.windll.kernel32
+        k32.GetCurrentProcess.restype = ctypes.c_void_p
+        psapi = ctypes.windll.psapi
+        psapi.GetProcessMemoryInfo.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_ulong]
+        psapi.GetProcessMemoryInfo.restype = ctypes.c_int
+        hproc = k32.GetCurrentProcess()
+        if psapi.GetProcessMemoryInfo(hproc, ctypes.byref(pmc), pmc.cb):
+            return pmc.PeakWorkingSetSize / (1024.0 * 1024.0)
+    return 0.0
 
 
 def _load_seed_vectors(n_seed: int = 8192, dim: int = 512) -> np.ndarray:
