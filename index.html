@@ -669,9 +669,8 @@
   <div id="toast" role="status" class="fixed bottom-6 right-6 z-50 hidden max-w-sm px-5 py-3.5 text-[14px] font-medium shadow-lg border transition-all"></div>
 
   <script>
-    // Multi-endpoint fallback + lazy Worker refresh (sessionStorage TTL 10 min)
+    // Multi-endpoint fallback + auto-refresh expired Cloudflare URL via Worker pointer
     const LOCAL_BACKUP_API = 'http://127.0.0.1:8000';
-    const DEFAULT_REMOTE_API = 'https://destiny-ppm-katie-nelson.trycloudflare.com';
     const API_POINTER_URL = 'https://productmatch-url-pointer.productmatch-huy.workers.dev';
     const CACHE_KEY = 'pm_worker_url_cache';
     const CACHE_TTL_MS = 10 * 60 * 1000;
@@ -681,10 +680,11 @@
     }
     const _isLocalHost = ['127.0.0.1', 'localhost'].includes(window.location.hostname);
     let _endpointMode = localStorage.getItem('pm_endpoint_mode') || (_isLocalHost ? 'local' : 'cloud');
+    let _resolveInFlight = null;
     let API_BASE = localStorage.getItem('pm_api_base') || (
       window.location.protocol === 'file:' || _endpointMode === 'local'
         ? (_isLocalHost ? '' : LOCAL_BACKUP_API)
-        : DEFAULT_REMOTE_API
+        : ''
     );
     let lastQueryId = '';
 
@@ -702,7 +702,8 @@
       localStorage.removeItem('pm_api_base');
       _endpointMode = _endpointMode === 'local' ? 'cloud' : 'local';
       localStorage.setItem('pm_endpoint_mode', _endpointMode);
-      API_BASE = _endpointMode === 'local' ? (_isLocalHost ? '' : LOCAL_BACKUP_API) : DEFAULT_REMOTE_API;
+      API_BASE = _endpointMode === 'local' ? (_isLocalHost ? '' : LOCAL_BACKUP_API) : '';
+      sessionStorage.removeItem(CACHE_KEY);
       _syncEndpointBadge();
       showToast(_endpointMode === 'local' ? 'Đã chuyển sang Localhost (Backup).' : 'Đã chuyển sang Cloud API.');
       resolveRemoteApi(true).finally(() => loadSystemStatus(true));
@@ -723,55 +724,71 @@
     }
 
     async function resolveRemoteApi(forceRefresh = false) {
-      _syncEndpointBadge();
-      const saved = localStorage.getItem('pm_api_base') || '';
-      if (saved) { API_BASE = saved; return; }
-      if (_endpointMode === 'local') {
-        API_BASE = _isLocalHost ? '' : LOCAL_BACKUP_API;
+      if (_resolveInFlight && !forceRefresh) return _resolveInFlight;
+      _resolveInFlight = (async () => {
         _syncEndpointBadge();
-        return;
-      }
-      if (window.location.protocol === 'file:') { API_BASE = LOCAL_BACKUP_API; return; }
-
-      const cached = !forceRefresh ? _readWorkerCache() : '';
-      if (cached) { API_BASE = cached; return; }
-
-      const candidates = [];
-      try {
-        const res = await fetch(API_POINTER_URL, { signal: AbortSignal.timeout(3000) });
-        if (res.ok) {
-          const data = await res.json();
-          if (typeof data?.url === 'string' && /^https:\/\/[a-z0-9-]+\.(trycloudflare\.com|ngrok-free\.dev)$/i.test(data.url)) {
-            candidates.push(data.url);
-          }
-        }
-      } catch (_) {}
-      candidates.push(DEFAULT_REMOTE_API, _isLocalHost ? '' : LOCAL_BACKUP_API);
-
-      for (const c of [...new Set(candidates)]) {
-        try {
-          if (await _probeHealth(c)) {
-            API_BASE = c;
-            if (c.startsWith('https://')) {
-              sessionStorage.setItem(CACHE_KEY, JSON.stringify({ url: c, ts: Date.now() }));
-            }
-            _syncEndpointBadge();
+        const saved = localStorage.getItem('pm_api_base') || '';
+        if (saved) {
+          // Allow manual ?api=... override, but auto-clear expired Quick Tunnel URLs
+          if (/trycloudflare\.com$/i.test(saved) && !(await _probeHealth(saved).catch(() => false))) {
+            localStorage.removeItem('pm_api_base');
+          } else {
+            API_BASE = saved;
             return;
           }
+        }
+        if (_endpointMode === 'local') {
+          API_BASE = _isLocalHost ? '' : LOCAL_BACKUP_API;
+          _syncEndpointBadge();
+          return;
+        }
+        if (window.location.protocol === 'file:') { API_BASE = LOCAL_BACKUP_API; return; }
+
+        const cached = !forceRefresh ? _readWorkerCache() : '';
+        if (cached) { API_BASE = cached; return; }
+
+        const candidates = [];
+        try {
+          const res = await fetch(`${API_POINTER_URL}?t=${Date.now()}`, { cache: 'no-store', signal: AbortSignal.timeout(3500) });
+          if (res.ok) {
+            const data = await res.json();
+            if (typeof data?.url === 'string' && /^https:\/\/[a-z0-9-]+\.(trycloudflare\.com|ngrok-free\.dev)$/i.test(data.url)) {
+              candidates.push(data.url.replace(/\/+$/, ''));
+            }
+          }
         } catch (_) {}
-      }
+        candidates.push(_isLocalHost ? '' : LOCAL_BACKUP_API);
+
+        for (const c of [...new Set(candidates)]) {
+          try {
+            if (await _probeHealth(c)) {
+              API_BASE = c;
+              if (c.startsWith('https://')) {
+                sessionStorage.setItem(CACHE_KEY, JSON.stringify({ url: c, ts: Date.now() }));
+              }
+              _syncEndpointBadge();
+              return;
+            }
+          } catch (_) {}
+        }
+      })().finally(() => { _resolveInFlight = null; });
+      return _resolveInFlight;
     }
 
     async function apiFetch(path, opts = {}) {
+      if (_endpointMode === 'cloud' && !API_BASE) {
+        await resolveRemoteApi(true);
+      }
+      const isDeadTunnel = (s) => s === 502 || s === 503 || s === 504 || s === 530 || (s >= 520 && s <= 526);
       const res = await fetch(apiUrl(path), opts).catch(async (err) => {
-        if (_endpointMode === 'cloud' && !localStorage.getItem('pm_api_base')) {
+        if (_endpointMode === 'cloud') {
           sessionStorage.removeItem(CACHE_KEY);
           await resolveRemoteApi(true);
           return fetch(apiUrl(path), opts);
         }
         throw err;
       });
-      if ((res.status === 502 || res.status === 530) && _endpointMode === 'cloud' && !localStorage.getItem('pm_api_base')) {
+      if (isDeadTunnel(res.status) && _endpointMode === 'cloud') {
         sessionStorage.removeItem(CACHE_KEY);
         await resolveRemoteApi(true);
         return fetch(apiUrl(path), opts);

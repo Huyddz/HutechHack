@@ -57,6 +57,7 @@ app = FastAPI(title="ProductMatch Local Web Service")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=CORS_ORIGINS,
+    allow_origin_regex=r"^https://[a-z0-9-]+\.productmatch-hutech\.pages\.dev$",
     allow_methods=["GET", "POST"],
     allow_headers=["Content-Type", "X-API-Key", "X-Session-ID", "ngrok-skip-browser-warning"],
 )
